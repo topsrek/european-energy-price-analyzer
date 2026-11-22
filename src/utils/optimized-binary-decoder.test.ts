@@ -32,6 +32,20 @@ describe('optimized binary decoder', () => {
     ]);
   });
 
+  it('skips missing-price markers without shifting later timestamps', () => {
+    const buffer = encodeOptimizedFixture([
+      { timestamp: '2026-11-21T00:00:00.000Z', price: 12.34 },
+      { timestamp: '2026-11-21T01:00:00.000Z', price: null },
+      { timestamp: '2026-11-21T02:00:00.000Z', price: null },
+      { timestamp: '2026-11-21T03:00:00.000Z', price: -5.67 },
+    ]);
+
+    expect(decodeOptimizedBinaryEnergyPrices(buffer)).toEqual([
+      { timestamp: '2026-11-21T00:00:00.000Z', price: 12.34, unit: 'EUR_MWh' },
+      { timestamp: '2026-11-21T03:00:00.000Z', price: -5.67, unit: 'EUR_MWh' },
+    ]);
+  });
+
   it('throws on a truncated file instead of returning partial data', () => {
     const buffer = encodeOptimizedFixture([
       { timestamp: '2026-01-01T00:00:00.000Z', price: 12.34 },
@@ -126,7 +140,7 @@ describe('optimized binary decoder', () => {
 
 type FixtureRecord = {
   timestamp: string;
-  price: number;
+  price: number | null;
 };
 
 const encodeOptimizedFixture = (records: FixtureRecord[]) => {
@@ -150,7 +164,13 @@ const writeDate = (writer: BitWriter, value: Date) => {
   writer.write(value.getUTCDate(), 5);
 };
 
-const writePrice = (writer: BitWriter, price: number) => {
+const writePrice = (writer: BitWriter, price: number | null) => {
+  if (price === null) {
+    writer.write(1, 1);
+    writer.write((1 << 19) - 1, 19);
+    writer.write(1, 1);
+    return;
+  }
   const cents = Math.round(Math.abs(price) * 100);
 
   if (price >= 0 && cents < 16384) {

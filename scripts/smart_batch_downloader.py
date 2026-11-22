@@ -38,6 +38,65 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# A slot upstream never published is stored as a reserved long-form record: mode 1,
+# all 19 magnitude bits set, sign bit set (-5242.87 EUR/MWh, far outside the
+# -500..4000 market limits). Real prices clamp one cent short of it, so no file
+# written before this marker existed can contain it.
+MISSING_PRICE_CENTS = (1 << 19) - 1
+# How far back a stored hole is re-fetched on every run, so a late upstream
+# backfill lands without growing the fetch window forever.
+MISSING_REFETCH_DAYS = 14
+
+
+def fetch_start_utc(start_date: date) -> datetime:
+    """Earliest UTC instant a fetch starting at start_date covers (upstream days are CET/CEST)."""
+    return datetime.combine(start_date - timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+
+
+def fill_gaps(records, step: timedelta, fetched_from: Optional[datetime] = None):
+    """Return records with (timestamp, None) inserted for every missing slot.
+
+    The artifact stores prices positionally, so a hole must be written as an
+    explicit missing record or every later timestamp would shift earlier.
+    Only holes inside the fetched window (from fetched_from on) are upstream
+    holes; one before it means the window skipped stored data, which is still
+    refused. Raises ValueError for that and for records off the step grid.
+    """
+    filled = []
+    holes = []
+    for timestamp, price in records:
+        if filled:
+            previous = filled[-1][0]
+            if timestamp <= previous or (timestamp - previous) % step:
+                raise ValueError(f"Record at {timestamp} is not on the {step} grid after {previous}")
+            if timestamp - previous > step:
+                if fetched_from is not None and previous + step < fetched_from:
+                    raise ValueError(
+                        f"Gap {previous} -> {timestamp} starts before the fetched window ({fetched_from}); "
+                        "refusing to store it as missing. Fetch from the last stored day."
+                    )
+                holes.append((previous, timestamp))
+            expected = previous + step
+            while expected < timestamp:
+                filled.append((expected, None))
+                expected += step
+        filled.append((timestamp, price))
+    for earlier, later in holes[:10]:
+        missing = int((later - earlier) / step) - 1
+        logger.warning(f"Upstream gap stored as missing: {earlier} -> {later} ({missing} slot(s))")
+    return filled
+
+
+def missing_refetch_start(records, start_date: date, end_date: date) -> date:
+    """Pull start_date back to the earliest recent missing slot, so a backfill lands."""
+    horizon = end_date - timedelta(days=MISSING_REFETCH_DAYS)
+    missing_days = [ts.date() for ts, price in records if price is None and ts.date() >= horizon]
+    if missing_days and min(missing_days) < start_date:
+        logger.info(f"Re-fetching from {min(missing_days)} to fill stored missing slots")
+        return min(missing_days)
+    return start_date
+
+
 class OptimizedEnergyPriceEncoder:
     """Optimized encoder with date range header and consecutive prices."""
     
@@ -83,8 +142,13 @@ class OptimizedEnergyPriceEncoder:
         self.write_bits(month, 4)
         self.write_bits(day, 5)
     
-    def write_price_record(self, price: float) -> None:
-        """Write a single price record (mode + price + optional sign)."""
+    def write_price_record(self, price: Optional[float]) -> None:
+        """Write a single price record (mode + price + optional sign); None is missing."""
+        if price is None:
+            self.write_bits(1, 1)
+            self.write_bits(MISSING_PRICE_CENTS, 19)
+            self.write_bits(1, 1)
+            return
         is_negative = price < 0
         # Round first and pick the mode from the cents value. Choosing it from the
         # raw price sent 163.835-163.839 to the short form, where it rounds to
@@ -99,9 +163,9 @@ class OptimizedEnergyPriceEncoder:
         else:  # Mode 1: long form (for high prices or negative values)
             self.write_bits(1, 1)  # Mode bit
 
-            # Clamp to 19-bit range
-            if price_cents > (1 << 19) - 1:
-                price_cents = (1 << 19) - 1
+            # Clamp below the missing-price marker.
+            if price_cents > MISSING_PRICE_CENTS - 1:
+                price_cents = MISSING_PRICE_CENTS - 1
 
             self.write_bits(price_cents, 19)
             self.write_bits(1 if is_negative else 0, 1)  # Sign bit
@@ -128,16 +192,12 @@ class OptimizedEnergyPriceEncoder:
         self.write_date(end_date)
         
         # Write actual price records in chronological order (as provided by API)
-        for timestamp, price in sorted_records:
-            # Validate price data
-            if price is None:
-                logger.error(f"Null price at {timestamp} - skipping record")
-                continue
-                
+        for _, price in sorted_records:
             self.write_price_record(price)
-        
+
         actual_records = len(sorted_records)
-        logger.info(f"Encoded {actual_records} actual records (NO placeholders)")
+        missing = sum(1 for _, price in sorted_records if price is None)
+        logger.info(f"Encoded {actual_records} records ({missing} missing)")
         logger.info(f"Total bits: {self.bit_position}, bytes: {len(self.buffer)}")
         logger.info(f"Avg bits per record: {(self.bit_position - 32) / actual_records:.1f}")
         
@@ -255,10 +315,13 @@ def merge_records(existing_records: List[Tuple[datetime, float]],
     return sorted(merged.items(), key=lambda item: item[0])
 
 
-def series_equal(left: List[Tuple[datetime, float]], right: List[Tuple[datetime, float]]) -> bool:
+def series_equal(left: List[Tuple[datetime, Optional[float]]], right: List[Tuple[datetime, Optional[float]]]) -> bool:
     """Whether two series would encode identically (prices are stored in cents)."""
+    def cents(price: Optional[float]) -> Optional[int]:
+        return None if price is None else round(price * 100)
+
     return len(left) == len(right) and all(
-        left_ts == right_ts and round(left_price * 100) == round(right_price * 100)
+        left_ts == right_ts and cents(left_price) == cents(right_price)
         for (left_ts, left_price), (right_ts, right_price) in zip(left, right)
     )
 
@@ -318,8 +381,8 @@ class OptimizedPriceDecoder:
         
         return date(year, month, day)
     
-    def read_price_record(self) -> float:
-        """Read a single price record."""
+    def read_price_record(self) -> Optional[float]:
+        """Read a single price record; None for the missing-price marker."""
         mode = self.read_bits(1)
         
         if mode == 0:
@@ -330,6 +393,8 @@ class OptimizedPriceDecoder:
             # Mode 1: Long form - with sign bit (19 + 1 bits)
             price_cents = self.read_bits(19)
             is_negative = self.read_bits(1) == 1
+            if is_negative and price_cents == MISSING_PRICE_CENTS:
+                return None
             
             price = price_cents / 100.0
             return -price if is_negative else price
@@ -412,7 +477,7 @@ class SmartBatchDownloader:
             return {"total_records": 0, "date_range": "No data"}
 
         timestamps = [ts for ts, _ in records]
-        prices = [price for _, price in records]
+        prices = [price for _, price in records if price is not None] or [0.0]
         analysis = {
             "total_records": len(records),
             "date_range": f"{timestamps[0].date()} to {timestamps[-1].date()}",
@@ -480,7 +545,8 @@ class SmartBatchDownloader:
     
     def merge_and_save_data(self, existing_records: List[Tuple[datetime, float]], 
                            new_records: List[Tuple[datetime, float]],
-                           existing_count: Optional[int] = None) -> List[Tuple[datetime, float]]:
+                           existing_count: Optional[int] = None,
+                           fetched_from: Optional[datetime] = None) -> List[Tuple[datetime, float]]:
         """Merge new data over existing data and save it. Returns the saved series."""
         logger.info("Merging and saving data...")
 
@@ -505,22 +571,9 @@ class SmartBatchDownloader:
                 f"fewer than the {existing_count} already stored. Pass {REBUILD_FLAG} to allow shrinking it."
             )
 
-        # The decoder rebuilds timestamps as start_date + index hours, so a hole in
-        # the series does not read back as a hole - it shifts every later record
-        # earlier. Refuse to write rather than ship silently misaligned prices.
-        gaps = [
-            (earlier, later)
-            for (earlier, _), (later, _) in zip(unique_records, unique_records[1:])
-            if later - earlier != timedelta(hours=1)
-        ]
-        if gaps:
-            for earlier, later in gaps[:10]:
-                missing = int((later - earlier) / timedelta(hours=1)) - 1
-                logger.error(f"Hourly gap: {earlier} -> {later} ({missing} hours missing)")
-            raise ValueError(
-                f"Refusing to write {self.web_file.name}: {len(gaps)} gap(s) in the hourly series. "
-                "Writing it would shift every later timestamp earlier."
-            )
+        # The decoder rebuilds timestamps as start_date + index hours, so a hole is
+        # written as explicit missing records instead of shifting later prices.
+        unique_records = fill_gaps(unique_records, timedelta(hours=1), fetched_from)
 
         # Encode the merged data using optimized format
         encoder = OptimizedEnergyPriceEncoder()
@@ -658,6 +711,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 raise CorruptArtifactError("Decoded record count is smaller than metadata; use --rebuild")
 
         before_analysis = smart_downloader.analyze_records(existing_records)
+        start_date = missing_refetch_start(existing_records, start_date, end_date)
 
         new_records = smart_downloader.download_window(start_date, end_date)
         if new_records is None:
@@ -683,7 +737,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             logger.info(f"No new data yet for {country_code}; artifact unchanged")
             return 0
 
-        saved_records = smart_downloader.merge_and_save_data(existing_records, new_records, existing_count)
+        saved_records = smart_downloader.merge_and_save_data(
+            existing_records, new_records, existing_count, fetch_start_utc(start_date)
+        )
         after_analysis = smart_downloader.analyze_records(saved_records)
         smart_downloader.create_status_report(before_analysis, after_analysis)
         return 0

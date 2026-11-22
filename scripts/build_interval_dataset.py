@@ -24,10 +24,14 @@ sys.path.insert(0, str(Path(__file__).parent))
 from metadata_manager import artifact_dir, atomic_write_bytes, atomic_write_text, metadata_dir
 from price_downloader import is_retryable_error, retry_delay_from_response
 from smart_batch_downloader import (
+    MISSING_PRICE_CENTS,
     CorruptArtifactError,
     OptimizedEnergyPriceEncoder,
     OptimizedPriceDecoder,
+    fetch_start_utc,
+    fill_gaps,
     metadata_record_count,
+    missing_refetch_start,
     metadata_matches,
     parse_rebuild_flag,
     series_equal,
@@ -88,13 +92,15 @@ class IntervalPriceDecoder:
         day = self.read_bits(5)
         return date(year, month, day)
 
-    def read_price(self) -> float:
+    def read_price(self) -> float | None:
         mode = self.read_bits(1)
         if mode == 0:
             return self.read_bits(14) / 100.0
 
         price_cents = self.read_bits(19)
         is_negative = self.read_bits(1) == 1
+        if is_negative and price_cents == MISSING_PRICE_CENTS:
+            return None
         price = price_cents / 100.0
         return -price if is_negative else price
 
@@ -312,22 +318,16 @@ def find_gaps(records: list[tuple[datetime, float]], step: timedelta) -> list[tu
     ]
 
 
-def write_binary(binary_file: Path, records: list[tuple[datetime, float]]) -> bool:
+def write_binary(
+    binary_file: Path, records: list[tuple[datetime, float]], fetched_from: datetime | None = None
+) -> bool:
     if not records:
         logger.warning("No interval records available; leaving artifact unchanged")
         return False
 
     records = trim_to_utc_midnight_start(records)
 
-    gaps = find_gaps(records, timedelta(minutes=15))
-    if gaps:
-        for earlier, later in gaps[:10]:
-            missing = int((later - earlier) / timedelta(minutes=15)) - 1
-            logger.error("Interval gap: %s -> %s (%s slots missing)", earlier, later, missing)
-        raise ValueError(
-            f"Refusing to write {binary_file.name}: {len(gaps)} gap(s) in the 15-minute series. "
-            "Writing it would shift every later timestamp earlier."
-        )
+    records = fill_gaps(records, timedelta(minutes=15), fetched_from)
 
     encoder = OptimizedEnergyPriceEncoder()
     encoded = encoder.encode_price_data(records)
@@ -350,6 +350,8 @@ def hourly_interval_mismatches(
     quarters = dict(interval_records)
     mismatches = []
     for hour, price in hourly_records:
+        if price is None:
+            continue
         values = [quarters.get(hour + timedelta(minutes=minute)) for minute in (0, 15, 30, 45)]
         if any(value is None for value in values):
             continue
@@ -422,6 +424,7 @@ def main(argv: list[str] | None = None) -> int:
             logger.error("Decoded record count is smaller than metadata; use --rebuild")
             return 2
 
+    start_date = max(FIRST_INTERVAL_DAY, missing_refetch_start(existing_records, start_date, end_date))
     new_records = fetch_interval_records(country_code, start_date, end_date)
     merged_records = merge_records(existing_records, new_records)
 
@@ -451,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Binary first, then metadata: the worker's staleness check reads the metadata,
     # so it must never claim data the artifact does not hold.
-    if write_binary(binary_file, merged_records):
+    if write_binary(binary_file, merged_records, fetch_start_utc(start_date)):
         write_metadata(country_code, binary_file, merged_records)
     check_hourly_consistency(country_code, merged_records)
     return 0

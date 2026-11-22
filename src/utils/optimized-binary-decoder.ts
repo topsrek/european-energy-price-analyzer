@@ -7,6 +7,10 @@
 
 import { EnergyPrice } from "@/types/energy-data";
 
+// Reserved long-form record (mode 1, all 19 magnitude bits, sign set) for a slot
+// upstream never published. It keeps later records on their timestamps.
+const MISSING_PRICE_CENTS = (1 << 19) - 1;
+
 export class OptimizedBinaryPriceDecoder {
   private data: Uint8Array;
   private bitPosition: number = 0;
@@ -67,7 +71,7 @@ export class OptimizedBinaryPriceDecoder {
   /**
    * Read a single price record (15-21 bits)
    */
-  private readPriceRecord(): number {
+  private readPriceRecord(): number | null {
     const mode = this.readBits(1);
     
     if (mode === 0) {
@@ -78,7 +82,10 @@ export class OptimizedBinaryPriceDecoder {
       // Mode 1: Long form - with sign bit (19 + 1 bits)
       const priceCents = this.readBits(19);
       const isNegative = this.readBits(1) === 1;
-      
+      if (isNegative && priceCents === MISSING_PRICE_CENTS) {
+        return null;
+      }
+
       const price = priceCents / 100;
       return isNegative ? -price : price;
     }
@@ -123,6 +130,7 @@ export class OptimizedBinaryPriceDecoder {
     // Read consecutive price records (actual count, no expectations)
     const records: EnergyPrice[] = [];
     let recordOffset = 0;
+    let lastSlot: string | null = null;
     
     while (true) {
       // Check if we have enough bits remaining. Anything shorter than the
@@ -132,7 +140,7 @@ export class OptimizedBinaryPriceDecoder {
         break;
       }
 
-      let price: number;
+      let price: number | null;
       try {
         price = this.readPriceRecord();
       } catch (error) {
@@ -157,18 +165,22 @@ export class OptimizedBinaryPriceDecoder {
         break;
       }
 
+      lastSlot = timestamp.toISOString();
+      recordOffset++;
+      if (price === null) {
+        // Missing upstream: no record, but the slot still counts for later timestamps.
+        continue;
+      }
+
       records.push({
-        timestamp: timestamp.toISOString(),
+        timestamp: lastSlot,
         price,
         unit: 'EUR_MWh'
       });
-
-      recordOffset++;
     }
 
-    const last = records[records.length - 1];
     const expectedEnd = this.getTimestampForRecord(endDate, 0).toISOString().slice(0, 10);
-    if (!last || last.timestamp.slice(0, 10) !== expectedEnd) {
+    if (records.length === 0 || !lastSlot || lastSlot.slice(0, 10) !== expectedEnd) {
       throw new Error("Corrupt or truncated price file: empty payload or header end date not reached");
     }
 

@@ -181,13 +181,63 @@ class IntervalCorruptArtifactTest(PipelineTestCase):
         self.assertTrue(all(price == 20.0 for _, price in records))
 
 
-class GapRefusalTest(PipelineTestCase):
-    def test_gapped_upstream_exits_nonzero_without_artifact(self):
+class UpstreamGapTest(PipelineTestCase):
+    """An upstream hole is stored as missing, so later days still land on their hours."""
+
+    def decode(self):
+        return sbd.OptimizedPriceDecoder(self.web_file.read_bytes()).decode_all()
+
+    def test_gap_is_stored_as_missing_and_later_records_keep_their_hours(self):
         records = hourly_series(utc(2020, 1, 1), 48)
-        del records[12]
+        del records[12:15]
         self.mock_download(as_payload(records))
-        self.assertNotEqual(sbd.main(["AT", "2020-01-01", "2020-01-02", "--rebuild"]), 0)
-        self.assertFalse(self.web_file.exists())
+        self.assertEqual(sbd.main(["AT", "2020-01-01", "2020-01-02", "--rebuild"]), 0)
+
+        decoded = self.decode()
+        self.assertEqual(len(decoded), 48)
+        self.assertEqual([price for _, price in decoded[12:15]], [None, None, None])
+        self.assertEqual(decoded[15], (utc(2020, 1, 1, 15), 25.0))
+        self.assertEqual(decoded[-1], (utc(2020, 1, 2, 23), 57.0))
+
+    def test_backfill_replaces_missing_slots_and_refetches_them(self):
+        gapped = hourly_series(utc(2020, 1, 1), 48)
+        del gapped[12:15]
+        self.web_file.write_bytes(encode(sbd.fill_gaps(gapped, timedelta(hours=1))))
+
+        windows = []
+        full = hourly_series(utc(2020, 1, 1), 72)
+
+        def download(start, end):
+            windows.append((start, end))
+            return as_payload([(ts, p) for ts, p in full if start <= ts.date() <= end])
+
+        self.mock_download(download)
+        self.assertEqual(sbd.main(["AT", "2020-01-02", "2020-01-03"]), 0)
+        self.assertEqual(windows[0][0], date(2020, 1, 1))
+        self.assertEqual(self.decode(), full)
+
+    def test_hole_before_the_fetched_window_is_still_refused(self):
+        self.web_file.write_bytes(encode(hourly_series(utc(2020, 1, 1), 24)))
+        self.mock_download(as_payload(hourly_series(utc(2020, 1, 5), 24)))
+        self.assertNotEqual(sbd.main(["AT", "2020-01-05", "2020-01-05"]), 0)
+        self.assertEqual(len(self.decode()), 24)
+
+    def test_missing_marker_round_trips_and_extreme_prices_stay_real(self):
+        records = [(utc(2020, 1, 1), -6000.0), (utc(2020, 1, 1, 1), None), (utc(2020, 1, 1, 2), 1.0)]
+        decoded = sbd.OptimizedPriceDecoder(encode(records)).decode_all()
+        self.assertEqual(decoded[1], (utc(2020, 1, 1, 1), None))
+        self.assertIsNotNone(decoded[0][1])
+
+    def test_interval_gap_is_stored_as_missing(self):
+        interval_file = self.public_dir / "at_electricity_prices_15min.bin"
+        step = timedelta(minutes=15)
+        records = [(utc(2025, 10, 1) + step * i, 10.0 + i) for i in range(96)]
+        del records[40:44]
+        self.assertTrue(build_interval_dataset.write_binary(interval_file, records))
+        decoded = build_interval_dataset.IntervalPriceDecoder(interval_file.read_bytes()).decode_all()
+        self.assertEqual(len(decoded), 96)
+        self.assertEqual([price for _, price in decoded[40:44]], [None] * 4)
+        self.assertEqual(decoded[44], (utc(2025, 10, 1) + step * 44, 54.0))
 
 
 class MetadataReconciliationTest(PipelineTestCase):
