@@ -1,6 +1,6 @@
 import React, { memo, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { ComparisonSeries, DataResolution, EnergyPrice, SmartMeterData } from '@/types/energy-data';
-import { contractPricePerKwh, type ChartContractOption } from '@/hooks/useTariffData';
+import { contractPricePerKwh, type ChartContractOption } from '@/utils/contract-price';
 import { toast } from '@/hooks/use-toast';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { downsampleMinMax } from '@/utils/chart-downsample';

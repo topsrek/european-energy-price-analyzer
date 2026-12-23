@@ -106,6 +106,8 @@ jobs:
           done
           test "$(curl -sS -D headers -o prices -w '%{http_code}' "$base/api/at_electricity_prices.bin")" = 200
           grep -qi '^Content-Type: application/octet-stream' headers
+          curl -sS --fail -o recent "$base/api/at_electricity_prices_recent.bin"
+          test "$(wc -c < recent)" -lt "$(wc -c < prices)"
           asset=$(grep -oE '/assets/index-[^"]+\.js' body | head -1 || true)
           test -n "$asset"
           curl -sS --fail -D headers -o /dev/null -H 'Accept-Encoding: br, gzip' "$base$asset"

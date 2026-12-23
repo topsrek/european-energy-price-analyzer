@@ -6,13 +6,13 @@ import { Input } from '@/components/ui/input';
 import { ContractOption, Tariff } from '@/types/energy-data';
 import { cn } from '@/lib/utils';
 import {
-  ChartContractOption,
   effectiveEnergyCentPerKwh,
   fixedFeeEurPerYear,
   hasFirstYearBonus,
   useTariffData,
   withoutDiscounts,
 } from '@/hooks/useTariffData';
+import type { ChartContractOption } from '@/utils/contract-price';
 import NetworkCostsDisplay from './NetworkCostsDisplay';
 import ConsumptionSlider from './ConsumptionSlider';
 

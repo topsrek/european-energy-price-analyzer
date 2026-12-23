@@ -3,12 +3,11 @@ import tariffDataJson from '@/config/tariff-costs.json';
 import {
   calculateNetworkCosts,
   calculateTariffCosts,
-  ChartContractOption,
-  contractPricePerKwh,
   effectiveEnergyCentPerKwh,
   fixedFeeEurPerYear,
   TariffDataConfig,
 } from './useTariffData';
+import { type ChartContractOption, contractPricePerKwh } from '@/utils/contract-price';
 
 const data = tariffDataJson as TariffDataConfig;
 const tariff = (id: string) => data.tariffs.find((item) => item.id === id)!;

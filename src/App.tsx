@@ -4,7 +4,6 @@ import { BrowserRouter as Router, Link, Routes, Route, useLocation, useParams } 
 import { Loader2 } from 'lucide-react';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import Home from './pages/Home';
-import { Toaster } from '@/components/ui/toaster';
 import { getRegionByCode } from '@/config/regions';
 import { safeStorageGetItem } from '@/lib/safe-storage';
 import { TOUR_SEEN_STORAGE_KEY } from '@/lib/onboarding';
@@ -16,6 +15,8 @@ const NotFound = lazy(() => import('./pages/NotFound'));
 const ImpressumPage = lazy(() => import('./pages/ImpressumPage'));
 const PrivacyPage = lazy(() => import('./pages/PrivacyPage'));
 const OnboardingTour = lazy(() => import('@/components/OnboardingTour'));
+// Messages raised before it is there are kept in the toast state and shown then.
+const Toaster = lazy(() => import('@/components/ui/toaster').then((module) => ({ default: module.Toaster })));
 
 const SITE_ORIGIN = 'https://eepa.topsrek.top';
 
@@ -104,7 +105,9 @@ function App() {
           </Routes>
         </Suspense>
       </RouteBoundary>
-      <Toaster />
+      <ErrorBoundary fallback={null}>
+        <Suspense fallback={null}><Toaster /></Suspense>
+      </ErrorBoundary>
     </Router>
   );
 }

@@ -6,9 +6,7 @@ import AveragingOptions from '@/components/AveragingOptions';
 import FilterOptions from '@/components/FilterOptions';
 import EnergyChart from '@/components/EnergyChart';
 import ControlMenu from '@/components/ControlMenu';
-import FileUpload from '@/components/FileUpload';
-import ContractOptions from '@/components/ContractOptions';
-import HelpModal from '@/components/HelpModal';
+import ContentDialog from '@/components/ContentDialog';
 import { AveragingOption, ContractOption, DataResolution, EnergyPrice, FilterOptions as FilterOptionsType, SmartMeterData } from '@/types/energy-data';
 import {
   applyFilters,
@@ -20,7 +18,6 @@ import {
   getTimestampBounds,
 } from '@/utils/data-utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -56,8 +53,16 @@ import ChartError from '@/components/ChartError';
 import { usePriceData } from '@/hooks/use-price-data';
 import { isPriceDataBusy, priceDataErrors, shownPriceResolution, shownPriceSeries } from '@/utils/price-data-state';
 
-// Austria-only market explainer; loaded on its own chunk.
-const InfoModal = lazy(() => import('@/components/InfoModal'));
+const HelpContent = lazy(() => import('@/components/HelpContent'));
+const MarketInfoContent = lazy(() => import('@/components/MarketInfoContent'));
+const TariffSection = lazy(() => import('@/components/TariffSection'));
+
+const tariffsLoading = (
+  <div role="status" className="flex min-h-[600px] justify-center pt-12 text-muted-foreground">
+    <Loader2 className="h-6 w-6 animate-spin" />
+    <span className="sr-only">Tarife werden geladen…</span>
+  </div>
+);
 
 interface IndexProps {
   region: RegionConfig;
@@ -339,13 +344,6 @@ const Index = ({ region }: IndexProps) => {
     }
   };
   
-  const marketInfoTrigger = (
-    <Button variant="outline" size="sm" className="h-9 gap-2 px-3">
-      <Info className="h-4 w-4" />
-      <span>Der Strommarkt</span>
-    </Button>
-  );
-
   return (
     <div className="flex flex-col min-h-screen bg-background">
       <AppHeader title={region.title} region={region} />
@@ -355,18 +353,33 @@ const Index = ({ region }: IndexProps) => {
             <CardHeader className="px-6 pb-1 pt-3 md:pt-4">
               <div className="flex items-center justify-end gap-2">
                 {isPriceDataBusy(priceData) && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
-                <HelpModal region={region}
+                <ContentDialog
+                  title="Funktionen dieser Anwendung"
+                  description="Eine kurze Erklärung der verfügbaren Funktionen und wie Sie sie nutzen können"
+                  className="sm:max-w-[600px]"
                   trigger={
                     <Button variant="outline" size="sm" className="h-9 gap-2 px-3">
                       <CircleHelp className="h-4 w-4" />
                       <span>Hilfe</span>
                     </Button>
                   }
-                />
+                >
+                  <HelpContent region={region} />
+                </ContentDialog>
                 {region.code === 'at' && (
-                  <Suspense fallback={marketInfoTrigger}>
-                    <InfoModal trigger={marketInfoTrigger} />
-                  </Suspense>
+                  <ContentDialog
+                    title="Der Strommarkt in Österreich"
+                    description="Informationen über den Strommarkt, Preise und Verbrauch"
+                    className="sm:max-w-[800px] max-h-[80vh]"
+                    trigger={
+                      <Button variant="outline" size="sm" className="h-9 gap-2 px-3">
+                        <Info className="h-4 w-4" />
+                        <span>Der Strommarkt</span>
+                      </Button>
+                    }
+                  >
+                    <MarketInfoContent />
+                  </ContentDialog>
                 )}
               </div>
             </CardHeader>
@@ -640,45 +653,29 @@ const Index = ({ region }: IndexProps) => {
                 </p>
             </CardHeader>
             <CardContent>
-              <Tabs defaultValue="contracts">
-                <TabsList>
-                  <TabsTrigger className="text-primary" value="contracts">Preisoptionen</TabsTrigger>
-                  <TabsTrigger className="text-primary" value="upload">Smart Meter Daten</TabsTrigger>
-                </TabsList>
-                <TabsContent value="contracts">
-                  <ContractOptions
-                    annualConsumption={annualConsumption}
-                    onAnnualConsumptionChange={setAnnualConsumption}
-                    onSelectContract={setSelectedContract}
-                    selectedContract={selectedContract}
-                    vatRate={region.vatRate}
-                  />
-                </TabsContent>
-                <TabsContent value="upload">
-                  <div className="p-4">
-                    <div className="bg-muted rounded-lg p-4 mb-6 text-center">
-                      <h3 className="text-lg font-medium mb-2">Smart Meter Daten Upload</h3>
-                      <p className="text-sm text-muted-foreground mb-4">
-                        Diese Funktion wird auf Anfrage implementiert
-                      </p>
-                      {/* Demo Mode Button - Hidden for now as per instructions */}
-                      {/* 
-                      <Button onClick={handleLoadDemoData} variant="outline" size="sm">
-                        Demo-Daten laden
-                      </Button>
-                      */}
-                    </div>
-                    <div inert className="opacity-50 pointer-events-none">
-                      <h3 className="text-lg font-medium mb-4">Smart Meter Daten hochladen</h3>
-                      <p className="text-sm text-muted-foreground mb-6">
-                        Laden Sie Ihre Smart Meter Daten hoch, um Ihren tatsächlichen Verbrauch zu 
-                        analysieren und optimale Tarife zu finden.
-                      </p>
-                      <FileUpload onFileLoaded={handleSmartMeterDataUpload} timeZone={region.timezone} />
-                    </div>
-                  </div>
-                </TabsContent>
-              </Tabs>
+              <ErrorBoundary
+                resetKey={region}
+                fallback={
+                  <p role="alert" className="text-muted-foreground">
+                    Die Tarife konnten nicht geladen werden. Bitte die Seite neu laden.
+                  </p>
+                }
+              >
+                <Suspense fallback={tariffsLoading}>
+                  {/* Below the first screen, so the chart goes first. */}
+                  {priceData.status === 'loading' ? tariffsLoading : (
+                    <TariffSection
+                      annualConsumption={annualConsumption}
+                      onAnnualConsumptionChange={setAnnualConsumption}
+                      onSelectContract={setSelectedContract}
+                      selectedContract={selectedContract}
+                      vatRate={region.vatRate}
+                      timeZone={region.timezone}
+                      onSmartMeterDataLoaded={handleSmartMeterDataUpload}
+                    />
+                  )}
+                </Suspense>
+              </ErrorBoundary>
             </CardContent>
           </Card>
           )}

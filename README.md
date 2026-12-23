@@ -61,6 +61,8 @@ The Coolify deployment architecture is:
 
 - `build/early-load.ts` puts a small script into `index.html` that starts the price download and the page's chunks at once, while the main bundle still loads.
 - Austria's hourly history is large, so the page first loads its last 400 days (`/api/at_electricity_prices_recent.bin`, cut from the full file by the worker) and the whole history right after. A link to older prices loads the whole history at once.
+- The tariff section, the help texts, the calendar and the notifications are separate chunks that load after the chart or when they are opened.
+- The chart (`src/components/TimeSeriesPlot.tsx`) is plain SVG without a chart library.
 - `build/plugins.ts` writes `.br` and `.gz` copies of all text files; the worker serves them (the reverse proxy compresses HTML only).
 - Price downloads (`src/utils/price-download.ts`) time out and are retried. A visible tab checks for newer prices every 10 minutes and when the connection returns.
 - `build/service-worker.js` keeps the app available offline. Pages always come from the network when it answers, so a deploy shows on the next visit. The last downloaded prices are kept in the browser and shown, with a notice, when the server cannot be reached.
