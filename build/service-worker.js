@@ -1,6 +1,6 @@
 /* Service worker of EEPA. The build replaces __ASSETS__ (see build/plugins.ts).
  *
- * It keeps the app itself (page shell and hashed assets) available offline and nothing else.
+ * It keeps the app itself (page shell, hashed assets and flags) available offline and nothing else.
  * Price files are cached by the app (src/utils/price-download.ts), so it can say when it shows
  * saved prices; /api/ requests never pass through here.
  *
@@ -16,7 +16,10 @@ self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
     const present = new Set((await cache.keys()).map((request) => new URL(request.url).pathname));
-    await Promise.all(ASSETS.filter((path) => !present.has(path)).map((path) => cache.add(path)));
+    // Hashed assets never change; the others (flags) are fetched again with every version.
+    await Promise.all(ASSETS
+      .filter((path) => !path.startsWith('/assets/') || !present.has(path))
+      .map((path) => cache.add(path)));
     // Last, so a cached shell never refers to assets that are not cached yet.
     await cache.add(new Request(SHELL, { cache: 'no-cache' }));
   })());
@@ -58,7 +61,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
 
-  if (url.pathname.startsWith('/assets/')) {
+  if (url.pathname.startsWith('/assets/') || ASSETS.includes(url.pathname)) {
     event.respondWith(openAsset(request));
   } else if (request.mode === 'navigate' && !url.pathname.startsWith('/api/') && !url.pathname.includes('.')) {
     event.respondWith(openPage(event));

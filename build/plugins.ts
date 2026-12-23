@@ -69,6 +69,7 @@ export const serviceWorker = (): Plugin => {
       const assets = Object.keys(bundle)
         .filter((name) => name.startsWith('assets/') && !/\.(woff|map)$/.test(name))
         .map((name) => `/${name}`)
+        .concat(fs.readdirSync(path.resolve(root, 'public/flags')).map((name) => `/flags/${name}`))
         .sort();
       const template = fs.readFileSync(path.resolve(root, 'build/service-worker.js'), 'utf-8');
       this.emitFile({

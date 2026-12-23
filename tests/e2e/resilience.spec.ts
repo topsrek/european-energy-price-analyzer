@@ -19,6 +19,9 @@ test.describe('offline', () => {
     await expect(page.locator(chart).first()).toBeVisible();
     await expect(page.getByRole('alert')).toContainText('Angezeigt werden die zuletzt geladenen Preise');
 
+    const flag = page.locator('img[src$="/at.svg"]').first();
+    await expect.poll(() => flag.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+
     // Pages that were never opened work too; prices that were never loaded report the error.
     await page.goto('/privacy');
     await expect(page.getByRole('main')).toContainText('eepa-prices-v1');
