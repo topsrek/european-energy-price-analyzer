@@ -548,7 +548,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "not_found"}, status=HTTPStatus.NOT_FOUND)
             return
 
-        body = candidate.read_bytes()
+        encoded = precompressed_variant(candidate, self.headers.get("Accept-Encoding"))
+        body = (encoded[0] if encoded else candidate).read_bytes()
         content_type = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
         cache_control = "public, immutable, max-age=31536000" if request_path.startswith("/assets/") else "no-cache"
 
@@ -559,6 +560,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_header("Content-Security-Policy", f"frame-ancestors {frame_ancestors()}")
         self.send_header("Cache-Control", cache_control)
+        self.send_header("Vary", "Accept-Encoding")
+        if encoded:
+            self.send_header("Content-Encoding", encoded[1])
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if not head_only:
@@ -572,6 +576,23 @@ SAFE_ERROR_MESSAGES = {
     "invalid country code",
     "invalid timestamp",
 }
+
+
+def precompressed_variant(path: Path, accept_encoding: str | None) -> tuple[Path, str] | None:
+    """The .br or .gz copy the build wrote next to a static file, if the client accepts it.
+
+    The reverse proxy compresses HTML only, so JS and CSS used to go out uncompressed.
+    """
+    accepted = set()
+    for item in (accept_encoding or "").lower().split(","):
+        coding, _, parameters = item.partition(";")
+        if not re.fullmatch(r"\s*q=0(\.0*)?\s*", parameters):
+            accepted.add(coding.strip())
+    for coding, suffix in (("br", ".br"), ("gzip", ".gz")):
+        candidate = path.with_name(path.name + suffix)
+        if coding in accepted and candidate.is_file():
+            return candidate, coding
+    return None
 
 
 def frame_ancestors() -> str:

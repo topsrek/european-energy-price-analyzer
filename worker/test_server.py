@@ -393,6 +393,30 @@ class StaticAndBinaryRoutesTest(HttpServerTestCase):
         self.assertEqual((status, body), (200, b"updated"))
         self.assertNotEqual(updated["etag"], headers["etag"])
 
+    def test_static_files_use_precompressed_copies_the_client_accepts(self):
+        assets = self.dist / "assets"
+        assets.mkdir()
+        for name, content in (("app.js", b"plain"), ("app.js.br", b"brotli"), ("app.js.gz", b"gzip"), ("only.js", b"plain")):
+            (assets / name).write_bytes(content)
+        for accept, encoding, expected in (
+            ("gzip, deflate, br", "br", b"brotli"),
+            ("gzip", "gzip", b"gzip"),
+            ("br;q=0, gzip;q=0.5", "gzip", b"gzip"),
+            ("identity", None, b"plain"),
+            (None, None, b"plain"),
+        ):
+            with self.subTest(accept=accept):
+                status, headers, body = self.request(
+                    "GET", "/assets/app.js", headers={"Accept-Encoding": accept} if accept else None
+                )
+                self.assertEqual((status, body), (200, expected))
+                self.assertEqual(headers.get("content-encoding"), encoding)
+                self.assertEqual(headers["content-length"], str(len(expected)))
+                self.assertEqual(headers["vary"], "Accept-Encoding")
+                self.assertIn("javascript", headers["content-type"])
+        _, headers, body = self.request("GET", "/assets/only.js", headers={"Accept-Encoding": "br"})
+        self.assertEqual((headers.get("content-encoding"), body), (None, b"plain"))
+
     def test_unknown_api_and_wrong_method_are_json_404(self):
         for method, path in (("GET", "/api/foo"), ("GET", "/api/health/"), ("GET", "/api/data-freshness"), ("GET", "/api/data-manifest"), ("HEAD", "/api/foo"), ("POST", "/api/health")):
             with self.subTest(method=method, path=path):
