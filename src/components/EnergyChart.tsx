@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { memo, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { ComparisonSeries, DataResolution, EnergyPrice, SmartMeterData } from '@/types/energy-data';
 import { contractPricePerKwh, type ChartContractOption } from '@/hooks/useTariffData';
 import { toast } from '@/hooks/use-toast';
@@ -14,9 +14,10 @@ import {
   Tooltip,
   Legend,
   ReferenceLine,
-  ReferenceArea
 } from 'recharts';
+import ChartBands, { type BandArea, type BandLabel, type BandLine, type Bands } from '@/components/ChartBands';
 import { aggregateMeterByPriceRow, getAveragingBucketKey } from '@/utils/data-utils';
+import { getPriceTimes } from '@/utils/price-times';
 import { formatMarketDate, getMarketDateParts, getMarketDayKey, type MarketDateParts } from '@/utils/market-time';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
@@ -80,6 +81,26 @@ interface EnergyChartProps {
   timeZone: string;
 }
 
+type TooltipPosition = { x: number; y: number };
+
+const TOOLTIP_CURSOR = { stroke: 'hsl(var(--border))', strokeOpacity: 0.35 };
+
+/** Tooltip that keeps its own position, so moving the mouse does not redraw the whole chart. */
+const FollowingTooltip = ({ moveRef, content }: {
+  moveRef: React.RefObject<((position: TooltipPosition) => void) | null>;
+  content: React.ReactElement;
+}) => {
+  const [position, setPosition] = useState<TooltipPosition | undefined>(undefined);
+  useEffect(() => {
+    moveRef.current = setPosition;
+    return () => {
+      moveRef.current = null;
+    };
+  }, [moveRef]);
+
+  return <Tooltip content={content} position={position} isAnimationActive={false} cursor={TOOLTIP_CURSOR} />;
+};
+
 type ZoomRange = {
   start: number;
   end: number;
@@ -88,8 +109,15 @@ type ZoomRange = {
 const MIN_VISIBLE_POINTS = 2;
 const Y_DOMAIN_MARGIN_RATIO = 0.08;
 const COMPARISON_COLORS = ['#e11d48', '#2563eb', '#0f766e', '#d97706', '#7c3aed', '#475569'];
-// Upper bound of points handed to recharts; larger visible ranges are min/max-downsampled.
+// Upper bound of points handed to recharts; larger visible ranges are min/max-downsampled. The
+// cost of a redraw grows with it, so it follows the chart width (about two points per pixel keep
+// every visible peak) and drops while zooming or panning.
 const MAX_DRAW_POINTS = 3000;
+const MIN_DRAW_POINTS = 800;
+const MOVING_DRAW_POINTS = 600;
+const MOVING_SETTLE_MS = 200;
+// Above this, neighbouring points are a few pixels apart and a curve looks like straight lines.
+const MAX_CURVE_POINTS = 500;
 const PRICE_LIST_DISPLAY_LIMIT = 2000;
 const DEFAULT_ANNUAL_CONSUMPTION = 3500;
 const MAX_X_TICKS = 12;
@@ -111,10 +139,7 @@ type AverageSource = {
 };
 
 const buildAverageSource = (prices: EnergyPrice[], averaging: string, timeZone: string): AverageSource => {
-  const times = new Float64Array(prices.length);
-  prices.forEach((item, index) => {
-    times[index] = Date.parse(item.timestamp);
-  });
+  const { times } = getPriceTimes(prices);
   const usesBucketKeys = averaging !== 'none' && averaging !== 'daily-cycle';
   return {
     prices,
@@ -128,6 +153,17 @@ const getQuarter = (parts: MarketDateParts) => Math.floor(parts.month / 3) + 1;
 // Whole calendar months between two market days (like date-fns differenceInMonths, day precision).
 const getMonthSpan = (first: MarketDateParts, last: MarketDateParts) =>
   Math.max(0, (last.year - first.year) * 12 + last.month - first.month - (last.day < first.day ? 1 : 0));
+/** Consecutive rows with the same key (rows are in time order). */
+const groupRows = (rows: ExtendedChartDataPoint[], getKey: (parts: MarketDateParts) => string) => {
+  const groups: Array<{ key: string; rows: ExtendedChartDataPoint[] }> = [];
+  rows.forEach((row) => {
+    const key = getKey(row.market);
+    const current = groups[groups.length - 1];
+    if (current?.key === key) current.rows.push(row);
+    else groups.push({ key, rows: [row] });
+  });
+  return groups;
+};
 const pad2 = (value: number) => String(value).padStart(2, '0');
 
 // Hand-built for the numeric formats: the price list formats every visible row.
@@ -334,16 +370,27 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
   const [showQuarterSeparators, setShowQuarterSeparators] = useState(false);
   const [isPriceListOpen, setIsPriceListOpen] = useState(false);
   const [copiedFormat, setCopiedFormat] = useState<'excel' | 'markdown' | null>(null);
-  const [tooltipPosition, setTooltipPosition] = useState<{ x: number; y: number } | undefined>(undefined);
+  const moveTooltipRef = useRef<((position: TooltipPosition) => void) | null>(null);
   const [isDraggingCutoff, setIsDraggingCutoff] = useState(false);
   const cutoffDragRef = useRef<{ startY: number; startValue: number; plotHeight: number; span: number } | null>(null);
   const onCutoffValueChangeRef = useRef(onCutoffValueChange);
   const [zoomRange, setZoomRange] = useState<ZoomRange | null>(null);
   const [isPanning, setIsPanning] = useState(false);
+  const [isMoving, setIsMoving] = useState(false);
   const zoomRangeRef = useRef<ZoomRange | null>(null);
   const isZoomedRef = useRef(false);
   const pendingWheelRef = useRef<{ clientX: number; deltaY: number } | null>(null);
   const wheelFrameRef = useRef<number | null>(null);
+  // Measured before the first paint; steps of 100 px keep a window resize from redrawing constantly.
+  const [chartWidth, setChartWidth] = useState(0);
+  useLayoutEffect(() => {
+    const wrapper = chartWrapperRef.current;
+    if (!wrapper) return;
+    const measure = () => setChartWidth(Math.ceil(wrapper.clientWidth / 100) * 100);
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
   const showSpotPriceWithTax = controlledShowSpotPriceWithTax ?? false;
   const contractLabel = selectedContract
     ? `${selectedContract.provider} ${selectedContract.name}${selectedContract.priceNote ? ` (${selectedContract.priceNote})` : ''}`
@@ -355,8 +402,9 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
   // changes don't redo the time-zone math for every row.
   const baseRows = useMemo<ExtendedChartDataPoint[]>(() => {
     if (isComparisonChart) return [];
-    return energyPrices.map(item => {
-      const time = Date.parse(item.timestamp);
+    const { times } = getPriceTimes(energyPrices);
+    return energyPrices.map((item, index) => {
+      const time = times[index];
       return {
         timestamp: item.timestamp,
         time,
@@ -373,14 +421,15 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
       const rowMap = new Map<string, ExtendedChartDataPoint>();
 
       plotSeries.forEach((series) => {
-        series.energyPrices.forEach((item) => {
+        const { times } = getPriceTimes(series.energyPrices);
+        series.energyPrices.forEach((item, index) => {
           const existing = rowMap.get(item.timestamp);
           if (existing) {
             existing[series.id] = item.price;
             return;
           }
 
-          const time = Date.parse(item.timestamp);
+          const time = times[index];
           rowMap.set(item.timestamp, {
             timestamp: item.timestamp,
             time,
@@ -491,6 +540,7 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
 
   const setNormalizedZoomRange = useCallback((range: ZoomRange | null) => {
     setZoomRange(normalizeZoomRange(range));
+    setIsMoving(true);
   }, [normalizeZoomRange]);
 
   useEffect(() => {
@@ -512,13 +562,24 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
     return chartData.slice(visibleRange.start, visibleRange.end + 1);
   }, [chartData, visibleRange.end, visibleRange.start]);
 
+  // Few points while the view moves, all of them once it has been still for a moment.
+  useEffect(() => {
+    if (!isMoving) return;
+    const timer = window.setTimeout(() => setIsMoving(false), MOVING_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [isMoving, zoomRange]);
+  const drawPoints = isMoving
+    ? MOVING_DRAW_POINTS
+    : Math.min(MAX_DRAW_POINTS, Math.max(MIN_DRAW_POINTS, chartWidth * 2));
+
   // Rows handed to recharts: min/max-downsampled so peaks survive at any zoom level.
   const visibleChartData = useMemo(() => {
     const getValues = isComparisonChart
       ? (item: ExtendedChartDataPoint) => plotSeries.map((series) => item[series.id] as number | undefined)
       : (item: ExtendedChartDataPoint) => [item.price];
-    return downsampleMinMax(visibleFullData, MAX_DRAW_POINTS, getValues);
-  }, [isComparisonChart, plotSeries, visibleFullData]);
+    return downsampleMinMax(visibleFullData, drawPoints, getValues);
+  }, [drawPoints, isComparisonChart, plotSeries, visibleFullData]);
+  const curveType = visibleChartData.length > MAX_CURVE_POINTS ? 'linear' : 'monotone';
 
   const isZoomed = zoomRange !== null;
   const visiblePointCount = visibleRange.end - visibleRange.start + 1;
@@ -1098,7 +1159,7 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
     const chartY = typeof state.chartY === 'number' ? state.chartY : null;
 
     if (chartX !== null && chartY !== null) {
-      setTooltipPosition(clampTooltipPosition(state as { chartX?: number; chartY?: number; chartWidth?: number; chartHeight?: number }));
+      moveTooltipRef.current?.(clampTooltipPosition(state as { chartX?: number; chartY?: number; chartWidth?: number; chartHeight?: number }));
     }
 
   };
@@ -1232,250 +1293,80 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
     }
   };
 
-  // Band/marker elements reference drawn timestamps (categorical x-axis), memoized per view.
-  const monthBands = useMemo(() => {
-    if (!shouldShowMonthSeparators || visibleChartData.length === 0) {
-      return null;
+  // Calendar markers; they refer to drawn rows because the x-axis is categorical.
+  const bands = useMemo<Bands>(() => {
+    const areas: BandArea[] = [];
+    const lines: BandLine[] = [];
+    const labels: BandLabel[] = [];
+
+    if (shouldShowQuarterSeparators) {
+      groupRows(visibleChartData, (parts) => `${parts.year}-Q${getQuarter(parts)}`).forEach(({ key, rows }, index) => {
+        const { market } = rows[0];
+        lines.push({ key: `quarter-${key}`, at: rows[0].timestamp, stroke: 'var(--week-marker-color)', width: 2, opacity: 0.35 });
+        if (index % 2 === 0) {
+          areas.push({ key: `quarter-${key}`, from: rows[0].timestamp, to: rows[rows.length - 1].timestamp, fill: 'var(--day-band-fill-color)', opacity: 0.08 });
+        }
+        labels.push({
+          key: `quarter-${key}`,
+          at: rows[Math.floor(rows.length / 2)].timestamp,
+          text: `Q${getQuarter(market)} ${market.year}`,
+          fill: 'var(--month-label-color)',
+          fontSize: 11,
+          bold: true,
+          offset: 26,
+        });
+      });
     }
 
-    const monthElements: React.JSX.Element[] = [];
-    const processedMonths = new Set<string>();
-
-    // Group all data points by month - don't rely on isFirstDataPointOfMonth flag
-    const monthGroups = new Map<string, ExtendedChartDataPoint[]>();
-    visibleChartData.forEach(dataPoint => {
-      const monthKey = getMonthKey(dataPoint.market);
-      if (!monthGroups.has(monthKey)) {
-        monthGroups.set(monthKey, []);
-      }
-      monthGroups.get(monthKey)!.push(dataPoint);
-    });
-
-    // Sort months chronologically and process each one
-    const sortedMonthKeys = Array.from(monthGroups.keys()).sort();
-
-    sortedMonthKeys.forEach((monthKey, index) => {
-      if (processedMonths.has(monthKey)) return;
-      processedMonths.add(monthKey);
-
-      const monthDataPoints = monthGroups.get(monthKey)!;
-      if (monthDataPoints.length === 0) return;
-
-      const monthName = formatMarketDate(monthDataPoints[0].time, sortedMonthKeys.length > 12 ? 'MMM yy' : 'MMMM', timeZone);
-      const firstTimestamp = monthDataPoints[0].timestamp;
-      const lastTimestamp = monthDataPoints[monthDataPoints.length - 1].timestamp;
-
-      // Add month marker line at the beginning
-      monthElements.push(
-        <ReferenceLine
-          key={`month-marker-${monthKey}`}
-          x={firstTimestamp}
-          yAxisId="price"
-          stroke="var(--month-label-color)"
-          strokeWidth={2}
-          strokeOpacity={0.6}
-          ifOverflow="hidden"
-          style={{ pointerEvents: 'none' }}
-        />
-      );
-
-      // Add background area for alternating months
-      if (index % 2 === 0) {
-        monthElements.push(
-          <ReferenceArea
-            key={`month-area-${monthKey}`}
-            x1={firstTimestamp}
-            x2={lastTimestamp}
-            yAxisId="price"
-            fill="var(--month-band-fill-color)"
-            fillOpacity={0.3}
-            ifOverflow="hidden"
-          style={{ pointerEvents: 'none' }}
-          />
-        );
-      }
-
-      const monthLabelStep = Math.max(1, Math.ceil(sortedMonthKeys.length / 12));
-      if (index % monthLabelStep === 0 || index === sortedMonthKeys.length - 1) {
-        const middleDataPoint = monthDataPoints[Math.floor(monthDataPoints.length / 2)];
-        monthElements.push(
-          <ReferenceLine
-            key={`month-label-${monthKey}`}
-            x={middleDataPoint.timestamp}
-            yAxisId="price"
-            stroke="transparent"
-            strokeWidth={0}
-            ifOverflow="hidden"
-          style={{ pointerEvents: 'none' }}
-            label={{
-              value: monthName,
-              position: 'insideTop',
-              fill: 'var(--month-label-color)',
-              fontSize: 12,
-              fontWeight: 'bold',
-              offset: 10,
-              textAnchor: 'middle'
-            }}
-          />
-        );
-      }
-    });
-
-    return <>{monthElements}</>;
-  }, [shouldShowMonthSeparators, timeZone, visibleChartData]);
-
-  const quarterBands = useMemo(() => {
-    if (!shouldShowQuarterSeparators || visibleChartData.length === 0) {
-      return null;
-    }
-
-    const quarterElements: React.JSX.Element[] = [];
-    const quarterGroups = new Map<string, ExtendedChartDataPoint[]>();
-
-    visibleChartData.forEach((dataPoint) => {
-      const quarterKey = `${dataPoint.market.year}-Q${getQuarter(dataPoint.market)}`;
-      if (!quarterGroups.has(quarterKey)) {
-        quarterGroups.set(quarterKey, []);
-      }
-      quarterGroups.get(quarterKey)!.push(dataPoint);
-    });
-
-    const sortedQuarterKeys = Array.from(quarterGroups.keys()).sort();
-
-    sortedQuarterKeys.forEach((quarterKey, index) => {
-      const quarterDataPoints = quarterGroups.get(quarterKey);
-      if (!quarterDataPoints?.length) {
-        return;
-      }
-
-      const firstPoint = quarterDataPoints[0];
-      const lastPoint = quarterDataPoints[quarterDataPoints.length - 1];
-      const quarterLabel = `Q${getQuarter(firstPoint.market)} ${firstPoint.market.year}`;
-      const middlePoint = quarterDataPoints[Math.floor(quarterDataPoints.length / 2)];
-
-      quarterElements.push(
-        <ReferenceLine
-          key={`quarter-marker-${quarterKey}`}
-          x={firstPoint.timestamp}
-          yAxisId="price"
-          stroke="var(--week-marker-color)"
-          strokeWidth={2}
-          strokeOpacity={0.35}
-          ifOverflow="hidden"
-          style={{ pointerEvents: 'none' }}
-        />
-      );
-
-      if (index % 2 === 0) {
-        quarterElements.push(
-          <ReferenceArea
-            key={`quarter-area-${quarterKey}`}
-            x1={firstPoint.timestamp}
-            x2={lastPoint.timestamp}
-            yAxisId="price"
-            fill="var(--day-band-fill-color)"
-            fillOpacity={0.08}
-            ifOverflow="hidden"
-          style={{ pointerEvents: 'none' }}
-          />
-        );
-      }
-
-      quarterElements.push(
-        <ReferenceLine
-          key={`quarter-label-${quarterKey}`}
-          x={middlePoint.timestamp}
-          yAxisId="price"
-          stroke="transparent"
-          strokeWidth={0}
-          ifOverflow="hidden"
-          style={{ pointerEvents: 'none' }}
-          label={{
-            value: quarterLabel,
-            position: 'insideTop',
+    if (shouldShowMonthSeparators) {
+      const months = groupRows(visibleChartData, getMonthKey);
+      const labelStep = Math.max(1, Math.ceil(months.length / 12));
+      months.forEach(({ key, rows }, index) => {
+        lines.push({ key: `month-${key}`, at: rows[0].timestamp, stroke: 'var(--month-label-color)', width: 2, opacity: 0.6 });
+        if (index % 2 === 0) {
+          areas.push({ key: `month-${key}`, from: rows[0].timestamp, to: rows[rows.length - 1].timestamp, fill: 'var(--month-band-fill-color)', opacity: 0.3 });
+        }
+        if (index % labelStep === 0 || index === months.length - 1) {
+          labels.push({
+            key: `month-${key}`,
+            at: rows[Math.floor(rows.length / 2)].timestamp,
+            text: formatMarketDate(rows[0].time, months.length > 12 ? 'MMM yy' : 'MMMM', timeZone),
             fill: 'var(--month-label-color)',
-            fontSize: 11,
-            fontWeight: 'bold',
-            offset: 26,
-            textAnchor: 'middle',
-          }}
-        />
-      );
-    });
-
-    return <>{quarterElements}</>;
-  }, [shouldShowQuarterSeparators, visibleChartData]);
-
-  // Week marker at the first drawn Monday point of each ISO week.
-  const weekMarkers = useMemo(() => {
-    if (!shouldShowWeekSeparators || visibleChartData.length === 0) {
-      return null;
+            fontSize: 12,
+            bold: true,
+            offset: 10,
+          });
+        }
+      });
     }
-    const markers: React.JSX.Element[] = [];
-    let lastWeekKey: string | null = null;
-    visibleChartData.forEach((item) => {
-      if (item.market.weekday !== 1) return;
-      const weekKey = `${item.market.isoWeekYear}-${item.market.isoWeek}`;
-      if (weekKey === lastWeekKey) return;
-      lastWeekKey = weekKey;
-      markers.push(
-        <ReferenceLine
-          key={`week-marker-${item.timestamp}`}
-          x={item.timestamp}
-          yAxisId="price"
-          stroke="var(--week-marker-color)"
-          strokeWidth={1.5}
-          strokeDasharray="4 4"
-          strokeOpacity={0.75}
-          ifOverflow="hidden"
-          style={{ pointerEvents: 'none' }}
-          label={{
-            value: `KW ${item.market.isoWeek}`,
-            position: 'insideTop',
-            fill: 'var(--week-label-color)',
-            fontSize: 10,
-            textAnchor: 'middle',
-          }}
-        />
-      );
-    });
-    return <>{markers}</>;
-  }, [shouldShowWeekSeparators, visibleChartData]);
 
-  // Alternating day bands, grouped in a single pass. A band runs from the first point of a day
-  // to the first point of the next day, so it never spills past midnight at any resolution.
-  const dayBands = useMemo(() => {
-    if (!shouldShowDaySeparators || visibleChartData.length <= 1) {
-      return null;
+    if (shouldShowWeekSeparators) {
+      // At the first drawn Monday of each ISO week.
+      const mondays = visibleChartData.filter((row) => row.market.weekday === 1);
+      groupRows(mondays, ({ isoWeekYear, isoWeek }) => `${isoWeekYear}-${isoWeek}`).forEach(({ key, rows }) => {
+        const at = rows[0].timestamp;
+        lines.push({ key: `week-${key}`, at, stroke: 'var(--week-marker-color)', width: 1.5, opacity: 0.75, dash: '4 4' });
+        labels.push({ key: `week-${key}`, at, text: `KW ${rows[0].market.isoWeek}`, fill: 'var(--week-label-color)', fontSize: 10, offset: 5 });
+      });
     }
-    const days: Array<{ key: string; first: string; last: string }> = [];
-    visibleChartData.forEach((item) => {
-      const dayKey = getMarketDayKey(item.market);
-      const current = days[days.length - 1];
-      if (current?.key === dayKey) {
-        current.last = item.timestamp;
-      } else {
-        days.push({ key: dayKey, first: item.timestamp, last: item.timestamp });
-      }
-    });
 
-    return (
-      <>
-        {days.map((day, index) => index % 2 === 0 && (
-          <ReferenceArea
-            key={`day-area-${day.key}`}
-            x1={day.first}
-            x2={days[index + 1]?.first ?? day.last}
-            yAxisId="price"
-            fill="var(--day-band-fill-color)"
-            fillOpacity={0.15}
-            ifOverflow="hidden"
-            style={{ pointerEvents: 'none' }}
-          />
-        ))}
-      </>
-    );
-  }, [shouldShowDaySeparators, visibleChartData]);
+    if (shouldShowDaySeparators && visibleChartData.length > 1) {
+      // A band ends at the first row of the next day, so it never spills past midnight.
+      const days = groupRows(visibleChartData, getMarketDayKey);
+      days.forEach(({ key, rows }, index) => {
+        if (index % 2 !== 0) return;
+        areas.push({
+          key: `day-${key}`,
+          from: rows[0].timestamp,
+          to: (days[index + 1]?.rows[0] ?? rows[rows.length - 1]).timestamp,
+          fill: 'var(--day-band-fill-color)',
+          opacity: 0.15,
+        });
+      });
+    }
+
+    return { areas, lines, labels };
+  }, [shouldShowDaySeparators, shouldShowMonthSeparators, shouldShowQuarterSeparators, shouldShowWeekSeparators, timeZone, visibleChartData]);
 
   useEffect(() => {
     onCutoffValueChangeRef.current = onCutoffValueChange;
@@ -1564,21 +1455,6 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
                   .recharts-xaxis .recharts-label {
                     transform: translateY(5px);
                   }
-                  .recharts-month-label {
-                    font-size: 12px;
-                    fill: var(--month-label-color);
-                    font-weight: bold;
-                  }
-                  .recharts-week-label {
-                    font-size: 10px;
-                    fill: var(--week-label-color);
-                    text-anchor: middle; /* Ensure centering if not default for ReferenceLine label */
-                  }
-                  .recharts-month-refarea-label {
-                    font-size: 12px;
-                    fill: var(--month-label-color);
-                    font-weight: bold;
-                  }
                 `}
               </style>
             </defs>
@@ -1590,10 +1466,7 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
             />
 
             {/* Zeitraum-Highlights sind rein visuell und fangen keine Mausereignisse ab. */}
-            {quarterBands}
-            {monthBands}
-            {weekMarkers}
-            {dayBands}
+            <ChartBands {...bands} />
 
             <XAxis
               dataKey="timestamp"
@@ -1634,12 +1507,7 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
                 label={{ value: '€', angle: 90, position: 'right', offset: 40 }}
               />
             )}
-            <Tooltip
-              content={<CustomTooltip />}
-              position={tooltipPosition}
-              isAnimationActive={false}
-              cursor={{ stroke: 'hsl(var(--border))', strokeOpacity: 0.35 }}
-            />
+            <FollowingTooltip moveRef={moveTooltipRef} content={<CustomTooltip />} />
             {showZeroLine && (
               <ReferenceLine
                 y={0}
@@ -1678,7 +1546,7 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
               plotSeries.map((series, index) => (
                 <Line
                   key={`${series.id}-line`}
-                  type="monotone"
+                  type={curveType}
                   dataKey={series.id}
                   name={series.label}
                   yAxisId="price"
@@ -1693,7 +1561,7 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
             ) : (
               <Line
                 key="price-line"
-                type="monotone"
+                type={curveType}
                 dataKey="price"
                 name={showSpotPriceWithTax ? "Strompreis (inkl. USt.)" : "Strompreis"}
                 yAxisId="price"
@@ -1707,7 +1575,7 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
             {!isComparisonChart && showSmartMeterData && smartMeterData && smartMeterData.length > 0 && (
               <Line
                 key="consumption-line"
-                type="monotone"
+                type={curveType}
                 dataKey="consumption"
                 name="Verbrauch"
                 yAxisId="consumption"
@@ -1721,7 +1589,7 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
             {!isComparisonChart && showSmartMeterData && showTotalCost && smartMeterData && smartMeterData.length > 0 && (
               <Line
                 key="cost-line"
-                type="monotone"
+                type={curveType}
                 dataKey="cost"
                 name="Kosten"
                 yAxisId="cost"
@@ -1735,7 +1603,7 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
             {!isComparisonChart && selectedContract && (
               <Line
                 key="contractEnergyPrice-line"
-                type="monotone"
+                type={curveType}
                 dataKey="contractEnergyPrice"
                 name={`${contractLabel} - Nettostromkosten`}
                 yAxisId="price"
@@ -1750,7 +1618,7 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
             {!isComparisonChart && selectedContract && (
               <Line
                 key="contractNetworkCosts-line"
-                type="monotone"
+                type={curveType}
                 dataKey="contractNetworkCosts"
                 name={`${contractLabel} - inkl. Netzkosten`}
                 yAxisId="price"
@@ -1765,7 +1633,7 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
             {!isComparisonChart && selectedContract && (
               <Line
                 key="contractTotalPriceTaxed-line"
-                type="monotone"
+                type={curveType}
                 dataKey="contractTotalPriceTaxed"
                 name={`${contractLabel} - inkl. Abgaben & USt.`}
                 yAxisId="price"
@@ -1996,4 +1864,5 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
   );
 };
 
-export default EnergyChart;
+// Drawing is by far the most expensive part of a page, so skip it when only the controls change.
+export default memo(EnergyChart);

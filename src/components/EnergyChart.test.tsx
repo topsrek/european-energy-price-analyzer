@@ -14,7 +14,7 @@ vi.mock('recharts', () => {
     captured.rows = data; return children;
   }, Line: () => null, XAxis: () => null, YAxis: () => null,
   CartesianGrid: () => null, Tooltip: () => null, Legend: () => null,
-  ReferenceLine: () => null, ReferenceArea: () => null };
+  ReferenceLine: () => null, ZIndexLayer: () => null, DefaultZIndexes: {}, usePlotArea: () => undefined, useXAxisScale: () => undefined };
 });
 const zone = 'Europe/Vienna';
 const prices: EnergyPrice[] = [
