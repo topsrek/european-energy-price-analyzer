@@ -48,6 +48,14 @@ const pickSeries = (series: PriceSeries, regionCodes: RegionCode[]): PriceSeries
   return picked;
 };
 
+const isShown = (shown: ShownPrices, event: ShownPrices) => {
+  const codes = Object.keys(event.series) as RegionCode[];
+  return shown.resolution === event.resolution
+    && !hasEntries(shown.errors) && !hasEntries(event.errors)
+    && codes.length === Object.keys(shown.series).length
+    && codes.every((code) => shown.series[code] === event.series[code]);
+};
+
 export const priceDataReducer = (state: PriceDataState, event: PriceDataEvent): PriceDataState => {
   switch (event.type) {
     case 'load': {
@@ -58,6 +66,8 @@ export const priceDataReducer = (state: PriceDataState, event: PriceDataEvent): 
         : { status: 'loading' };
     }
     case 'settled':
+      // A periodic refresh that found nothing new must not redraw the page.
+      if (state.status === 'ready' && isShown(state.shown, event)) return state;
       // Nothing requested (no errors either) is an empty but valid result.
       return hasEntries(event.series) || !hasEntries(event.errors)
         ? { status: 'ready', shown: { resolution: event.resolution, series: event.series, errors: event.errors } }

@@ -78,6 +78,16 @@ describe('price data state machine', () => {
     expect(priceDataErrors(state)).toEqual({});
   });
 
+  it('keeps the same state when a refresh brings nothing new', () => {
+    const state = ready({ at });
+    const settle = (series: PriceSeries, errors = {}) =>
+      priceDataReducer(state, { type: 'settled', resolution: 'hourly', series, errors });
+    expect(settle({ at })).toBe(state);
+    expect(settle({ at: prices(1) })).not.toBe(state);
+    expect(settle({ at, fr })).not.toBe(state);
+    expect(settle({ at }, { at: 'Fehler' })).not.toBe(state);
+  });
+
   it('reloads from scratch after an error', () => {
     const failed = priceDataReducer(initialPriceDataState, {
       type: 'settled', resolution: 'hourly', series: {}, errors: { at: 'failed' },

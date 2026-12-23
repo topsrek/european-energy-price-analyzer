@@ -1,6 +1,8 @@
 
-import { Component, lazy, Suspense, useEffect, type ReactNode } from 'react';
-import { BrowserRouter as Router, Routes, Route, useLocation, useParams } from 'react-router-dom';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
+import { BrowserRouter as Router, Link, Routes, Route, useLocation, useParams } from 'react-router-dom';
+import { Loader2 } from 'lucide-react';
+import ErrorBoundary from '@/components/ErrorBoundary';
 import Home from './pages/Home';
 import { Toaster } from '@/components/ui/toaster';
 import { getRegionByCode } from '@/config/regions';
@@ -45,38 +47,50 @@ const RegionRoute = () => {
     <>
       <Index key={region.code} region={region} />
       {/* Don't even download the tour chunk once it has been seen. */}
-      {!safeStorageGetItem(TOUR_SEEN_STORAGE_KEY) && <OnboardingTour />}
+      {!safeStorageGetItem(TOUR_SEEN_STORAGE_KEY) && <Suspense fallback={null}><OnboardingTour /></Suspense>}
     </>
   );
 };
 
-class LazyRouteBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
+const CHUNK_LOAD_ERROR_RE = /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Loading chunk .* failed/i;
 
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
+const handleRouteError = (error: Error) => {
+  if (CHUNK_LOAD_ERROR_RE.test(error.message)) window.dispatchEvent(new Event('eepa:importError'));
+};
 
-  componentDidCatch(error: Error) {
-    if (/Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Loading chunk .* failed/i.test(error.message)) {
-      window.dispatchEvent(new Event('eepa:importError'));
-    }
-  }
+/** Keeps a crashed or missing page from taking the app down; navigating away clears the error. */
+const RouteBoundary = ({ children }: { children: ReactNode }) => {
+  const { pathname } = useLocation();
+  return (
+    <ErrorBoundary
+      resetKey={pathname}
+      onError={handleRouteError}
+      fallback={
+        <p role="alert" className="p-6">
+          Diese Seite konnte nicht geladen werden. <a className="underline" href={window.location.href}>Seite neu laden</a>
+          {' '}oder <Link className="underline" to="/">zur Startseite</Link>
+        </p>
+      }
+    >
+      {children}
+    </ErrorBoundary>
+  );
+};
 
-  render() {
-    if (this.state.failed) {
-      return <p role="alert" className="p-6">Diese Seite konnte nicht geladen werden. <a className="underline" href={window.location.href}>Seite neu laden</a></p>;
-    }
-    return this.props.children;
-  }
-}
+/** Shown while a page's chunk loads. */
+const PageLoading = () => (
+  <div role="status" className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background text-muted-foreground">
+    <Loader2 className="h-8 w-8 animate-spin" />
+    <span>Seite wird geladen…</span>
+  </div>
+);
 
 function App() {
   return (
     <Router>
       <CanonicalLink />
-      <LazyRouteBoundary>
-        <Suspense fallback={null}>
+      <RouteBoundary>
+        <Suspense fallback={<PageLoading />}>
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/compare" element={<ComparisonPage />} />
@@ -89,7 +103,7 @@ function App() {
             <Route path="*" element={<NotFound />} />
           </Routes>
         </Suspense>
-      </LazyRouteBoundary>
+      </RouteBoundary>
       <Toaster />
     </Router>
   );

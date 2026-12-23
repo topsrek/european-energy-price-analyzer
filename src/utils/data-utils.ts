@@ -10,6 +10,7 @@ import {
   getMarketTime,
   getMarketWeekStartKey,
 } from "@/utils/market-time";
+import { getPriceTimes, lowerBound, rememberPriceTimes } from "@/utils/price-times";
 
 const MS_PER_HOUR = 3_600_000;
 
@@ -21,11 +22,13 @@ const MS_PER_HOUR = 3_600_000;
 export const getTimestampBounds = (
   data: EnergyPrice[]
 ): { earliest: number; latest: number } | null => {
+  const { times, sorted } = getPriceTimes(data);
+  if (sorted) return times.length > 0 ? { earliest: times[0], latest: times[times.length - 1] } : null;
+
   let earliest = Infinity;
   let latest = -Infinity;
 
-  for (const record of data) {
-    const time = new Date(record.timestamp).getTime();
+  for (const time of times) {
     if (Number.isNaN(time)) continue;
     if (time < earliest) earliest = time;
     if (time > latest) latest = time;
@@ -243,10 +246,15 @@ export const filterByDateRange = (
   const startTime = startDate ? getMarketDayStart(startDate, timeZone) : Number.NEGATIVE_INFINITY;
   const endTime = endDate ? getMarketDayEnd(endDate, timeZone) : Number.POSITIVE_INFINITY;
   
-  return data.filter(item => {
-    const time = Date.parse(item.timestamp);
-    return time >= startTime && time <= endTime;
-  });
+  const { times, sorted } = getPriceTimes(data);
+  if (!sorted) return data.filter((_, index) => times[index] >= startTime && times[index] <= endTime);
+
+  // Whole-millisecond times, so "<= endTime" is "< endTime + 1".
+  const from = lowerBound(times, startTime);
+  const to = Math.max(from, lowerBound(times, endTime + 1));
+  const result = data.slice(from, to);
+  rememberPriceTimes(result, { times: times.subarray(from, to), sorted });
+  return result;
 };
 
 /**
@@ -266,8 +274,10 @@ export const applyFilters = (
   const daysOfMonth = new Set(filters.daysOfMonth);
   const weeksOfYear = new Set(filters.weeksOfYear);
 
-  return data.filter(item => {
-    const { month, weekday, hour, day, isoWeek } = getMarketDateParts(item.timestamp, timeZone);
+  const { times } = getPriceTimes(data);
+
+  return data.filter((_, index) => {
+    const { month, weekday, hour, day, isoWeek } = getMarketDateParts(times[index], timeZone);
 
     return (
       (!months || months.has(month)) &&
@@ -283,7 +293,7 @@ export const convertEnergyPriceUnit = (
   data: EnergyPrice[],
   unit: EnergyPrice['unit']
 ): EnergyPrice[] => {
-  return data.map((item) => {
+  const result = data.map((item) => {
     if (item.unit === unit) return item;
 
     return {
@@ -292,6 +302,8 @@ export const convertEnergyPriceUnit = (
       unit,
     };
   });
+  rememberPriceTimes(result, getPriceTimes(data));
+  return result;
 };
 
 /** Market-time bucket of a timestamp for the daily/weekly/monthly/hourly averaging options. */
@@ -316,14 +328,15 @@ export const calculateAverage = (
   timeZone: string
 ): EnergyPrice[] => {
   if (averaging === 'none') return data;
+  const { times } = getPriceTimes(data);
   
   // For daily cycle, we average by hour of day across all days
   if (averaging === 'daily-cycle') {
     const hourlyAverages = new Map<number, { sum: number; count: number }>();
     
     // Calculate the sum and count for each hour of the day
-    data.forEach(item => {
-      const { hour } = getMarketDateParts(item.timestamp, timeZone);
+    data.forEach((item, index) => {
+      const { hour } = getMarketDateParts(times[index], timeZone);
       
       if (!hourlyAverages.has(hour)) {
         hourlyAverages.set(hour, { sum: 0, count: 0 });
@@ -349,8 +362,8 @@ export const calculateAverage = (
   
   const averages = new Map<string | number, { sum: number; count: number; timestamp: string }>();
   
-  data.forEach(item => {
-    const key = getAveragingBucketKey(averaging, Date.parse(item.timestamp), timeZone);
+  data.forEach((item, index) => {
+    const key = getAveragingBucketKey(averaging, times[index], timeZone);
     
     if (!averages.has(key)) {
       let start: number;

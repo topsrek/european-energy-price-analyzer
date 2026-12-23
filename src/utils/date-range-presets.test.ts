@@ -1,6 +1,6 @@
 import { format } from 'date-fns';
 import { describe, expect, it } from 'vitest';
-import { getActiveQuickRangePreset, getQuickRangeDates } from './date-range-presets';
+import { getActiveQuickRangePreset, getQuickRangeDates, rangeForAvailableDays } from './date-range-presets';
 
 // Presets operate on calendar days: local-midnight Dates carrying the market calendar day.
 describe('date range presets', () => {
@@ -61,5 +61,30 @@ describe('date range presets', () => {
     const endDate = new Date(2026, 4, 6);
 
     expect(getActiveQuickRangePreset(startDate, endDate, maxDate)).toBeNull();
+  });
+});
+
+describe('range for the available days', () => {
+  const day = (date: number) => new Date(2026, 4, date);
+  const before = { first: new Date(2018, 9, 1), last: day(6) };
+  const after = { ...before, last: day(7) };
+
+  it('defaults to the last year, or up to the latest day when only a start date is given', () => {
+    expect(rangeForAvailableDays({ startDate: null, endDate: null }, null, before)).toEqual(getQuickRangeDates('1y', day(6)));
+    expect(rangeForAvailableDays({ startDate: day(1), endDate: null }, null, before)).toEqual({ startDate: day(1), endDate: day(6) });
+  });
+
+  it('follows a newly published day, keeping the length of a preset', () => {
+    expect(rangeForAvailableDays(getQuickRangeDates('1w', day(6)), before, after)).toEqual(getQuickRangeDates('1w', day(7)));
+    expect(rangeForAvailableDays({ startDate: day(2), endDate: day(6) }, before, after)).toEqual({ startDate: day(2), endDate: day(7) });
+  });
+
+  it('leaves a range alone that the user ended elsewhere, or when nothing new was published', () => {
+    const past = { startDate: day(1), endDate: day(4) };
+    expect(rangeForAvailableDays(past, before, after)).toBe(past);
+    expect(rangeForAvailableDays(past, null, after)).toBe(past);
+    const latest = { startDate: day(1), endDate: day(6) };
+    expect(rangeForAvailableDays(latest, before, { ...before })).toBe(latest);
+    expect(rangeForAvailableDays(latest, before, { ...before, last: day(5) })).toBe(latest);
   });
 });

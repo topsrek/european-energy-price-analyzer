@@ -83,6 +83,12 @@ const PrivacyPage = () => {
                 eepa-theme, eepa.selectedRegion, eepa.hasSeenTour, eepa.dataResolution und eepa.priceUnit.
                 Diese Einstellungen werden niemals an den Server gesendet.
               </p>
+              <p className="text-sm text-muted-foreground">
+                Damit die Website auch ohne Verbindung funktioniert, legt dein Browser außerdem eine Kopie der
+                Website und der zuletzt geladenen Strompreise in seinem Cache ab (eepa-app-v1 und eepa-prices-v1).
+                Diese Kopien enthalten keine Daten über dich. Du kannst sie jederzeit über die Website-Daten
+                deines Browsers löschen.
+              </p>
             </section>
 
             <section className="p-6 rounded-2xl border bg-card/50 space-y-4">

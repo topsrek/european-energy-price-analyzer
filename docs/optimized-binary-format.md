@@ -6,7 +6,7 @@ header, followed by consecutive prices; timestamps are implied by position.
 
 Writer: `OptimizedEnergyPriceEncoder` in `scripts/smart_batch_downloader.py` (used by both
 pipeline scripts). Readers: `OptimizedPriceDecoder` / `IntervalPriceDecoder` in the Python
-scripts and `OptimizedBinaryPriceDecoder` in `src/utils/optimized-binary-decoder.ts`.
+scripts and `decodeOptimizedBinaryEnergyPrices` in `src/utils/optimized-binary-decoder.ts`.
 
 Bits are packed MSB-first with no padding between fields or records. The last byte is
 zero-padded; since a record is at least 15 bits, fewer than 15 remaining bits mark the end.

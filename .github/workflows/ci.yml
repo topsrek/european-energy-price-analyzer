@@ -104,8 +104,13 @@ jobs:
             grep -qi '^Content-Security-Policy:.*script-src' headers
             grep -qi '<html' body
           done
-          test "$(curl -sS -D headers -o body -w '%{http_code}' "$base/api/at_electricity_prices.bin")" = 200
+          test "$(curl -sS -D headers -o prices -w '%{http_code}' "$base/api/at_electricity_prices.bin")" = 200
           grep -qi '^Content-Type: application/octet-stream' headers
+          asset=$(grep -oE '/assets/index-[^"]+\.js' body | head -1 || true)
+          test -n "$asset"
+          curl -sS --fail -D headers -o /dev/null -H 'Accept-Encoding: br, gzip' "$base$asset"
+          grep -qi '^Content-Encoding: br' headers
+          curl -sS --fail "$base/sw.js" | grep -q "$asset"
           for path in /assets/missing.js /api/nope; do
             test "$(curl -sS -o body -w '%{http_code}' "$base$path")" = 404
           done

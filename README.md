@@ -57,6 +57,14 @@ The Coolify deployment architecture is:
 - Frontend fetches only the selected country dataset through same-origin `/api/...` paths.
 - Smart meter files stay client-side and are never uploaded.
 
+## Loading and Offline Use
+
+- `build/early-load.ts` puts a small script into `index.html` that starts the price download and the page's chunks at once, while the main bundle still loads.
+- `build/plugins.ts` writes `.br` and `.gz` copies of all text files; the worker serves them (the reverse proxy compresses HTML only).
+- Price downloads (`src/utils/price-download.ts`) time out and are retried. A visible tab checks for newer prices every 10 minutes and when the connection returns.
+- `build/service-worker.js` keeps the app available offline. Pages always come from the network when it answers, so a deploy shows on the next visit. The last downloaded prices are kept in the browser and shown, with a notice, when the server cannot be reached.
+- To retire the service worker, ship a `sw.js` that calls `self.registration.unregister()`; deleting the file leaves existing installations running.
+
 ## Deployment
 
 `worker/Dockerfile` (the only Dockerfile; Coolify builds it with the repo root as context) builds the Vite app, copies the static build into a Python image, and serves the frontend, API, and daily updater from one Coolify application on port `49173`, running as a non-root user. It is deployed at `eepa.topsrek.top`. The worker sends a Content-Security-Policy whose script hashes are computed from `dist/index.html` at runtime; HSTS is left to the TLS proxy.

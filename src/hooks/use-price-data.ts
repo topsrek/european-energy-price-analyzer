@@ -2,8 +2,8 @@ import { useCallback, useEffect, useReducer, useState } from 'react';
 import type { RegionConfig } from '@/config/regions';
 import type { DataResolution, EnergyPrice } from '@/types/energy-data';
 import { getLatestTimestamp } from '@/utils/data-utils';
-import { fetchOptimizedBinaryPriceData } from '@/utils/optimized-binary-decoder';
-import { MissingPriceFileError, priceLoadErrorMessage } from '@/utils/price-load-error';
+import { downloadPrices, loadSavedPrices } from '@/utils/price-download';
+import { isMissingPriceFile, MissingPriceFileError, priceLoadErrorMessage } from '@/utils/price-load-error';
 import {
   initialPriceDataState,
   PriceErrors,
@@ -42,23 +42,27 @@ const isCachedDataFresh = async (region: RegionConfig, resolution: DataResolutio
   }
 };
 
+const priceFile = (region: RegionConfig, resolution: DataResolution) => {
+  const path = resolution === 'interval' ? region.dataFiles.interval : region.dataFiles.hourly;
+  return path ? { url: `${getDataBaseUrl()}${path}`, intervalMinutes: resolution === 'interval' ? 15 : 60 } : null;
+};
+
 const loadRegionPrices = async (region: RegionConfig, resolution: DataResolution) => {
   const cached = priceCache.get(cacheKey(region, resolution));
   if (cached) return cached.data;
 
-  const path = resolution === 'interval' ? region.dataFiles.interval : region.dataFiles.hourly;
-  if (!path) throw new MissingPriceFileError();
+  const file = priceFile(region, resolution);
+  if (!file) throw new MissingPriceFileError();
 
-  const data = await fetchOptimizedBinaryPriceData(`${getDataBaseUrl()}${path}`, {
-    intervalMinutes: resolution === 'interval' ? 15 : 60,
-  });
+  const data = await downloadPrices(file.url, file.intervalMinutes);
   priceCache.set(cacheKey(region, resolution), { data, latestTimestamp: getLatestTimestamp(data) });
   return data;
 };
 
 /**
  * Loads all regions in parallel; one failing region does not block the others.
- * A failed region keeps its `fallback` prices (older data) when there are any.
+ * A failed region keeps its `fallback` prices (older data), or those saved in this browser by an
+ * earlier visit. Its error is reported either way, and nothing older enters `priceCache`.
  */
 const loadAllRegionPrices = async (regions: RegionConfig[], resolution: DataResolution, fallback: PriceSeries = {}) => {
   const series: PriceSeries = {};
@@ -69,11 +73,41 @@ const loadAllRegionPrices = async (regions: RegionConfig[], resolution: DataReso
     } catch (error) {
       console.warn(`Failed to load ${region.code} ${resolution} price data:`, error);
       errors[region.code] = priceLoadErrorMessage(error, region, resolution === 'interval');
-      const older = fallback[region.code];
+      const file = priceFile(region, resolution);
+      const older = fallback[region.code]
+        ?? (file && !isMissingPriceFile(error) ? await loadSavedPrices(file.url, file.intervalMinutes) : null);
       if (older) series[region.code] = older;
     }
   }));
   return { series, errors };
+};
+
+/** How often a visible tab looks for newer prices (they are published once a day). */
+const REFRESH_INTERVAL_MS = 10 * 60_000;
+
+/**
+ * Calls `refresh` while the page is visible: regularly, when the user returns to a tab after a
+ * while, and at once when the connection comes back.
+ */
+const useRefreshWhileVisible = (refresh: () => void) => {
+  useEffect(() => {
+    let last = Date.now();
+    const run = () => {
+      last = Date.now();
+      refresh();
+    };
+    const runIfDue = () => {
+      if (document.visibilityState === 'visible' && Date.now() - last >= REFRESH_INTERVAL_MS) run();
+    };
+    const timer = window.setInterval(runIfDue, 60_000);
+    document.addEventListener('visibilitychange', runIfDue);
+    window.addEventListener('online', run);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', runIfDue);
+      window.removeEventListener('online', run);
+    };
+  }, [refresh]);
 };
 
 /**
@@ -85,6 +119,7 @@ export const usePriceData = (regions: RegionConfig[], resolution: DataResolution
   const [state, dispatch] = useReducer(priceDataReducer, initialPriceDataState);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((current) => current + 1), []);
+  useRefreshWhileVisible(retry);
 
   useEffect(() => {
     let active = true;

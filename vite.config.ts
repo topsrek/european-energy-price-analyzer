@@ -4,6 +4,7 @@ import react from "@vitejs/plugin-react";
 import path from "path";
 import fs from "fs";
 import type { IncomingMessage, ServerResponse } from "http";
+import { earlyLoad, precompress, serviceWorker } from "./build/plugins.ts";
 
 const packageJson = JSON.parse(
   fs.readFileSync(path.resolve(import.meta.dirname, "package.json"), "utf-8")
@@ -78,6 +79,9 @@ export default defineConfig(() => ({
       },
     },
     react(),
+    earlyLoad(),
+    serviceWorker(),
+    precompress(),
   ],
   resolve: {
     alias: {

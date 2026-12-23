@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from 'react';
-import { useEffect, useCallback, useMemo, useRef, useState } from 'react';
+import { useEffect, useCallback, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, Loader2 } from 'lucide-react';
 import AppHeader from '@/components/AppHeader';
@@ -28,7 +28,7 @@ import {
   filterByDateRange,
   getTimestampBounds,
 } from '@/utils/data-utils';
-import { getActiveQuickRangePreset, getQuickRangeDates } from '@/utils/date-range-presets';
+import { getActiveQuickRangePreset } from '@/utils/date-range-presets';
 import { formatLocalDateForQuery, parseLocalDateFromQuery } from '@/utils/local-date';
 import {
   DATA_RESOLUTION_STORAGE_KEY,
@@ -48,7 +48,10 @@ import {
 } from '@/utils/analyzer-state';
 import { CheckedState } from '@radix-ui/react-checkbox';
 import { safeStorageSetItem } from '@/lib/safe-storage';
-import { getMarketCalendarDay, MARKET_TIMEZONE } from '@/utils/market-time';
+import { MARKET_TIMEZONE } from '@/utils/market-time';
+import { useDateRange } from '@/hooks/use-date-range';
+import ErrorBoundary from '@/components/ErrorBoundary';
+import ChartError from '@/components/ChartError';
 import { isPriceDataBusy, priceDataErrors, shownPriceResolution, shownPriceSeries } from '@/utils/price-data-state';
 
 const SELECTED_OPTION_BUTTON_CLASS =
@@ -76,17 +79,6 @@ const ComparisonPage = () => {
 
   const [selectedRegionCodes, setSelectedRegionCodes] = useState<RegionCode[]>(readInitialSelectedRegions);
 
-  const [startDate, setStartDate] = useState<Date | null>(() => {
-    if (typeof window === 'undefined') return null;
-    const params = new URLSearchParams(window.location.search);
-    return parseLocalDateFromQuery(params.get('start'));
-  });
-  // Without an explicit end date we default to the latest available day once data is loaded.
-  const [endDate, setEndDate] = useState<Date | null>(() => {
-    if (typeof window === 'undefined') return null;
-    const params = new URLSearchParams(window.location.search);
-    return parseLocalDateFromQuery(params.get('end'));
-  });
   const [isAveragingEnabled, setIsAveragingEnabled] = useState(() => {
     if (typeof window === 'undefined') return false;
     return parseAveragingQueryParam(new URLSearchParams(window.location.search).get('avg')) !== null;
@@ -149,8 +141,6 @@ const ComparisonPage = () => {
     if (typeof window === 'undefined') return false;
     return new URLSearchParams(window.location.search).get('delta') === '1';
   });
-  const startDateRef = useRef<Date | null>(startDate);
-  const endDateRef = useRef<Date | null>(endDate);
 
   const yMin = isYMinAuto ? null : parseQueryNumber(yMinInput);
   const yMax = isYMaxAuto ? null : parseQueryNumber(yMaxInput);
@@ -181,13 +171,15 @@ const ComparisonPage = () => {
     });
     return latest === -Infinity ? null : { earliest, latest };
   }, [selectedRegions, seriesByRegion]);
-  const earliestAvailableDate = useMemo(
-    () => (priceBounds ? getMarketCalendarDay(priceBounds.earliest, MARKET_TIMEZONE) : null),
-    [priceBounds]
-  );
-  const latestAvailableDate = useMemo(
-    () => (priceBounds ? getMarketCalendarDay(priceBounds.latest, MARKET_TIMEZONE) : null),
-    [priceBounds]
+  // Without an explicit start date the last year is shown, with only a start date everything since.
+  const { startDate, endDate, setStartDate, setEndDate, earliestAvailableDate, latestAvailableDate } = useDateRange(
+    priceBounds,
+    MARKET_TIMEZONE,
+    () => {
+      const params = new URLSearchParams(window.location.search);
+      const start = parseLocalDateFromQuery(params.get('start'));
+      return { startDate: start, endDate: start && parseLocalDateFromQuery(params.get('end')) };
+    }
   );
 
   const displayedSeries = useMemo<ComparisonSeries[]>(() => {
@@ -279,11 +271,6 @@ const ComparisonPage = () => {
 
 
   useEffect(() => {
-    startDateRef.current = startDate;
-    endDateRef.current = endDate;
-  }, [endDate, startDate]);
-
-  useEffect(() => {
     safeStorageSetItem(DATA_RESOLUTION_STORAGE_KEY, dataResolution);
     safeStorageSetItem(PRICE_UNIT_STORAGE_KEY, priceUnit);
 
@@ -335,20 +322,6 @@ const ComparisonPage = () => {
     const nextUrl = `${window.location.pathname}${search ? `?${search}` : ''}${window.location.hash}`;
     window.history.replaceState(window.history.state, '', nextUrl);
   }, [isAveragingEnabled, averaging, filters, startDate, endDate]);
-
-  // Without a start date, show the last year up to the latest available day once prices
-  // arrive; with only a start date, extend to the latest day.
-  useEffect(() => {
-    if (!earliestAvailableDate || !latestAvailableDate) return;
-
-    if (!startDateRef.current) {
-      const defaultRange = getQuickRangeDates('1y', latestAvailableDate, earliestAvailableDate);
-      setStartDate(defaultRange.startDate);
-      setEndDate(defaultRange.endDate);
-    } else if (!endDateRef.current) {
-      setEndDate(latestAvailableDate);
-    }
-  }, [earliestAvailableDate, latestAvailableDate]);
 
   useEffect(() => {
     if (cutoffValue !== null || displayedSeries.length === 0) {
@@ -605,23 +578,25 @@ const ComparisonPage = () => {
                     <p className="text-muted-foreground">Lädt Vergleichsdaten...</p>
                   </div>
                 ) : displayedSeries.some((series) => series.energyPrices.length > 0) ? (
-                  <EnergyChart
-                    comparisonSeries={displayedSeries}
-                    showSmartMeterData={false}
-                    showTotalCost={false}
-                    averaging={isAveragingEnabled ? averaging : 'none'}
-                    showZeroLine={showZeroLine}
-                    showAverageLine={showAverageLine}
-                    dataResolution={shownResolution}
-                    yMin={yMin}
-                    yMax={yMax}
-                    onAutoYDomainChange={handleAutoYDomainChange}
-                    cutoffEnabled={cutoffEnabled}
-                    cutoffValue={cutoffValue}
-                    onCutoffValueChange={setCutoffValue}
-                    activeRangePreset={activeRangePreset}
-                    timeZone={MARKET_TIMEZONE}
-                  />
+                  <ErrorBoundary resetKey={displayedSeries} fallback={<ChartError />}>
+                    <EnergyChart
+                      comparisonSeries={displayedSeries}
+                      showSmartMeterData={false}
+                      showTotalCost={false}
+                      averaging={isAveragingEnabled ? averaging : 'none'}
+                      showZeroLine={showZeroLine}
+                      showAverageLine={showAverageLine}
+                      dataResolution={shownResolution}
+                      yMin={yMin}
+                      yMax={yMax}
+                      onAutoYDomainChange={handleAutoYDomainChange}
+                      cutoffEnabled={cutoffEnabled}
+                      cutoffValue={cutoffEnabled ? cutoffValue : null}
+                      onCutoffValueChange={setCutoffValue}
+                      activeRangePreset={activeRangePreset}
+                      timeZone={MARKET_TIMEZONE}
+                    />
+                  </ErrorBoundary>
                 ) : (
                   <div className="flex h-[400px] items-center justify-center rounded-lg bg-muted px-4 text-center">
                     <p className="text-muted-foreground">

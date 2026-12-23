@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import AppHeader from '@/components/AppHeader';
 import DateRangePicker from '@/components/DateRangePicker';
@@ -47,10 +47,12 @@ import {
   serializeUnitQueryParam,
   writeFiltersToQuery,
 } from '@/utils/analyzer-state';
-import { getActiveQuickRangePreset, getQuickRangeDates } from '@/utils/date-range-presets';
+import { getActiveQuickRangePreset } from '@/utils/date-range-presets';
 import { formatLocalDateForQuery, parseLocalDateFromQuery } from '@/utils/local-date';
 import { safeStorageSetItem } from '@/lib/safe-storage';
-import { getMarketCalendarDay } from '@/utils/market-time';
+import { useDateRange } from '@/hooks/use-date-range';
+import ErrorBoundary from '@/components/ErrorBoundary';
+import ChartError from '@/components/ChartError';
 import { usePriceData } from '@/hooks/use-price-data';
 import { isPriceDataBusy, priceDataErrors, shownPriceResolution, shownPriceSeries } from '@/utils/price-data-state';
 
@@ -71,18 +73,6 @@ const resolutionLabel = (resolution: DataResolution) =>
 
 const Index = ({ region }: IndexProps) => {
   
-  const [startDate, setStartDate] = useState<Date | null>(() => {
-    if (typeof window === 'undefined') return null;
-    const params = new URLSearchParams(window.location.search);
-    return parseLocalDateFromQuery(params.get('start'));
-  });
-  // Without an explicit end date we wait for the data and default to the latest
-  // available day (which includes tomorrow's day-ahead prices once published).
-  const [endDate, setEndDate] = useState<Date | null>(() => {
-    if (typeof window === 'undefined') return null;
-    const params = new URLSearchParams(window.location.search);
-    return parseLocalDateFromQuery(params.get('end'));
-  });
   const [isAveragingEnabled, setIsAveragingEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return parseAveragingQueryParam(new URLSearchParams(window.location.search).get('avg')) !== null;
@@ -96,8 +86,6 @@ const Index = ({ region }: IndexProps) => {
     if (typeof window === 'undefined') return createDefaultFilters();
     return readFiltersFromQuery(new URLSearchParams(window.location.search));
   });
-  const [displayedEnergyPrices, setDisplayedEnergyPrices] = useState<EnergyPrice[]>([]);
-  const [filteredEnergyPrices, setFilteredEnergyPrices] = useState<EnergyPrice[]>([]);
   const [smartMeterData, setSmartMeterData] = useState<SmartMeterData[] | undefined>(undefined);
   const [showSmartMeterData, setShowSmartMeterData] = useState<boolean>(true);
   const [showTotalCost, setShowTotalCost] = useState<boolean>(false);
@@ -117,13 +105,18 @@ const Index = ({ region }: IndexProps) => {
       ? `${rawEnergyPrices.length.toLocaleString('de-AT')} reale ${resolutionLabel(shownResolution)} Preisdatensätze (${region.countryName})`
       : 'Keine Datendatei verfügbar';
   const priceBounds = useMemo(() => getTimestampBounds(rawEnergyPrices), [rawEnergyPrices]);
-  const earliestAvailableDate = useMemo(
-    () => (priceBounds ? getMarketCalendarDay(priceBounds.earliest, region.timezone) : null),
-    [priceBounds, region.timezone]
-  );
-  const latestAvailableDate = useMemo(
-    () => (priceBounds ? getMarketCalendarDay(priceBounds.latest, region.timezone) : null),
-    [priceBounds, region.timezone]
+  // Without an explicit end date we wait for the data and default to the latest
+  // available day (which includes tomorrow's day-ahead prices once published).
+  const { startDate, endDate, setStartDate, setEndDate, earliestAvailableDate, latestAvailableDate } = useDateRange(
+    priceBounds,
+    region.timezone,
+    () => {
+      const params = new URLSearchParams(window.location.search);
+      return {
+        startDate: parseLocalDateFromQuery(params.get('start')),
+        endDate: parseLocalDateFromQuery(params.get('end')),
+      };
+    }
   );
 
   const [showZeroLine, setShowZeroLine] = useState(() => {
@@ -169,8 +162,6 @@ const Index = ({ region }: IndexProps) => {
     cutoffValue === null ? '' : String(cutoffValue)
   );
   const [showSpotPriceWithTax, setShowSpotPriceWithTax] = useState(false);
-  const startDateRef = useRef<Date | null>(startDate);
-  const endDateRef = useRef<Date | null>(endDate);
 
   const yMin = isYMinAuto ? null : parseQueryNumber(yMinInput);
   const yMax = isYMaxAuto ? null : parseQueryNumber(yMaxInput);
@@ -203,26 +194,6 @@ const Index = ({ region }: IndexProps) => {
     document.title = `${region.title} - ${region.appCode}`;
   }, [region]);
 
-
-  useEffect(() => {
-    startDateRef.current = startDate;
-    endDateRef.current = endDate;
-  }, [endDate, startDate]);
-
-  // Without explicit dates, show the last year up to the latest available day once prices
-  // arrive; with only a start date, extend to the latest day.
-  useEffect(() => {
-    if (!priceBounds) return;
-    const latestDay = getMarketCalendarDay(priceBounds.latest, region.timezone);
-
-    if (!startDateRef.current && !endDateRef.current) {
-      const defaultRange = getQuickRangeDates('1y', latestDay, getMarketCalendarDay(priceBounds.earliest, region.timezone));
-      setStartDate(defaultRange.startDate);
-      setEndDate(defaultRange.endDate);
-    } else if (startDateRef.current && !endDateRef.current) {
-      setEndDate(latestDay);
-    }
-  }, [priceBounds, region.timezone]);
 
   useEffect(() => {
     safeStorageSetItem(DATA_RESOLUTION_STORAGE_KEY, dataResolution);
@@ -290,27 +261,21 @@ const Index = ({ region }: IndexProps) => {
     cutoffValue,
   ]);
   
-  // Process data whenever filters or date range changes
-  useEffect(() => {
-    if (!rawEnergyPrices.length) {
-      setFilteredEnergyPrices([]);
-      return;
-    }
-
+  const filteredEnergyPrices = useMemo(() => {
     // Narrow to the date range first so the unit conversion only copies the visible rows.
-    let filteredData = convertEnergyPriceUnit(
+    const inRange = convertEnergyPriceUnit(
       filterByDateRange(rawEnergyPrices, startDate, endDate, region.timezone),
       priceUnit
     );
-    
-    // Apply other filters if averaging is enabled
-    if (isAveragingEnabled) {
-      filteredData = applyFilters(filteredData, filters, region.timezone, averaging);
-    }
-    
-    setFilteredEnergyPrices(filteredData);
-    setDisplayedEnergyPrices(isAveragingEnabled ? calculateAverage(filteredData, averaging, region.timezone) : filteredData);
+    return isAveragingEnabled ? applyFilters(inRange, filters, region.timezone, averaging) : inRange;
   }, [rawEnergyPrices, priceUnit, startDate, endDate, filters, averaging, isAveragingEnabled, region.timezone]);
+
+  const displayedEnergyPrices = useMemo(
+    () => (isAveragingEnabled
+      ? calculateAverage(filteredEnergyPrices, averaging, region.timezone)
+      : filteredEnergyPrices),
+    [filteredEnergyPrices, averaging, isAveragingEnabled, region.timezone]
+  );
 
   useEffect(() => {
     if (cutoffValue !== null || !displayedEnergyPrices.length) {
@@ -600,29 +565,31 @@ const Index = ({ region }: IndexProps) => {
                       <Button variant="outline" onClick={retryPriceData}>Erneut laden</Button>
                     </div>
                   ) : displayedEnergyPrices.length > 0 ? (
-                    <EnergyChart 
-                      energyPrices={displayedEnergyPrices}
-                      averageEnergyPrices={filteredEnergyPrices}
-                      smartMeterData={smartMeterData}
-                      showSmartMeterData={showSmartMeterData}
-                      showTotalCost={showTotalCost}
-                      selectedContract={region.code === 'at' ? selectedContract : undefined}
-                      annualConsumption={annualConsumption}
-                      vatRate={region.vatRate}
-                      averaging={isAveragingEnabled ? averaging : 'none'}
-                      showZeroLine={showZeroLine}
-                      showAverageLine={showAverageLine}
-                      dataResolution={shownResolution}
-                      yMin={yMin}
-                      yMax={yMax}
-                      onAutoYDomainChange={handleAutoYDomainChange}
-                      cutoffEnabled={cutoffEnabled}
-                      cutoffValue={cutoffValue}
-                      onCutoffValueChange={setCutoffValue}
-                      activeRangePreset={activeRangePreset}
-                      showSpotPriceWithTax={showSpotPriceWithTax}
-                      timeZone={region.timezone}
-                    />
+                    <ErrorBoundary resetKey={displayedEnergyPrices} fallback={<ChartError />}>
+                      <EnergyChart
+                        energyPrices={displayedEnergyPrices}
+                        averageEnergyPrices={filteredEnergyPrices}
+                        smartMeterData={smartMeterData}
+                        showSmartMeterData={showSmartMeterData}
+                        showTotalCost={showTotalCost}
+                        selectedContract={region.code === 'at' ? selectedContract : undefined}
+                        annualConsumption={annualConsumption}
+                        vatRate={region.vatRate}
+                        averaging={isAveragingEnabled ? averaging : 'none'}
+                        showZeroLine={showZeroLine}
+                        showAverageLine={showAverageLine}
+                        dataResolution={shownResolution}
+                        yMin={yMin}
+                        yMax={yMax}
+                        onAutoYDomainChange={handleAutoYDomainChange}
+                        cutoffEnabled={cutoffEnabled}
+                        cutoffValue={cutoffEnabled ? cutoffValue : null}
+                        onCutoffValueChange={setCutoffValue}
+                        activeRangePreset={activeRangePreset}
+                        showSpotPriceWithTax={showSpotPriceWithTax}
+                        timeZone={region.timezone}
+                      />
+                    </ErrorBoundary>
                   ) : (
                     <div className="h-[400px] flex items-center justify-center bg-muted rounded-lg">
                       <p className="text-muted-foreground">Keine Daten für den ausgewählten Zeitraum verfügbar</p>
