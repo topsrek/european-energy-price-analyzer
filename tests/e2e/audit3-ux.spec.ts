@@ -6,7 +6,7 @@ test.beforeEach(async ({ page }) => {
 
 test('wheel at full chart extent scrolls the page', async ({ page }) => {
   await page.goto('/at');
-  const chart = page.locator('.recharts-wrapper').first();
+  const chart = page.locator('[data-chart]').first();
   await expect(chart).toBeVisible();
   await chart.scrollIntoViewIfNeeded();
   await chart.hover();
@@ -22,7 +22,7 @@ for (const path of ['/at', '/compare']) {
     await expect(page.getByText(/Verbindung fehlgeschlagen.*Österreich/).first()).toBeVisible();
     await page.unroute('**/api/*.bin');
     await page.getByRole('button', { name: 'Erneut laden' }).first().click();
-    await expect(page.locator('.recharts-wrapper').first()).toBeVisible();
+    await expect(page.locator('[data-chart]').first()).toBeVisible();
     await expect(page.getByText(/Verbindung fehlgeschlagen/)).toHaveCount(0);
   });
 }
@@ -106,12 +106,12 @@ test('privacy explains controller, logs and local preferences accurately', async
 test('a failed resolution switch shows a retry and the other resolution still works', async ({ page }) => {
   await page.route('**/api/*_15min.bin', route => route.abort());
   await page.goto('/at?resolution=hourly');
-  await expect(page.locator('.recharts-wrapper').first()).toBeVisible();
+  await expect(page.locator('[data-chart]').first()).toBeVisible();
   await page.getByRole('button', { name: 'Anzeige', exact: true }).click();
   await page.getByRole('button', { name: /Viertelstundenmarkt/ }).click();
   await expect(page.getByRole('alert')).toContainText('Verbindung fehlgeschlagen');
   await expect(page.getByRole('button', { name: 'Erneut laden' })).toBeVisible();
   await page.getByRole('button', { name: /Stundenmarkt · 60/ }).click();
-  await expect(page.locator('.recharts-wrapper').first()).toBeVisible();
+  await expect(page.locator('[data-chart]').first()).toBeVisible();
   await expect(page.getByText(/Verbindung fehlgeschlagen/)).toHaveCount(0);
 });

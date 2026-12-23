@@ -149,19 +149,6 @@ html.theme-transitioning *::after {
   @apply rounded-md border border-input px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2;
 }
 
-/* Chart enhancements */
-.recharts-wrapper {
-  @apply rounded-lg;
-}
-
-.recharts-surface {
-  @apply overflow-visible;
-}
-
-.recharts-legend-wrapper {
-  @apply !bottom-0;
-}
-
 .drag-active {
   @apply border-2 border-dashed border-energy-primary bg-energy-muted;
 }

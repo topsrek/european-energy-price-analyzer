@@ -8,14 +8,12 @@ import { createDefaultFilters } from '@/utils/analyzer-state';
 import type { EnergyPrice, SmartMeterData } from '@/types/energy-data';
 
 const captured = vi.hoisted(() => ({ rows: [] as { consumption?: number; cost?: number }[] }));
-vi.mock('recharts', () => {
-  const pass = ({ children }: { children: ReactNode }) => children;
-  return { ResponsiveContainer: pass, LineChart: ({ data, children }: { data: typeof captured.rows; children: ReactNode }) => {
-    captured.rows = data; return children;
-  }, Line: () => null, XAxis: () => null, YAxis: () => null,
-  CartesianGrid: () => null, Tooltip: () => null, Legend: () => null,
-  ReferenceLine: () => null, ZIndexLayer: () => null, DefaultZIndexes: {}, usePlotArea: () => undefined, useXAxisScale: () => undefined };
-});
+vi.mock('@/components/TimeSeriesPlot', () => ({
+  default: ({ rows }: { rows: typeof captured.rows }) => {
+    captured.rows = rows;
+    return null;
+  },
+}));
 const zone = 'Europe/Vienna';
 const prices: EnergyPrice[] = [
   { timestamp: '2026-01-01T00:00:00.000Z', price: 0, unit: 'cent_kWh' },

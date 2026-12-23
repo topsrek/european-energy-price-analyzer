@@ -4,18 +4,8 @@ import { contractPricePerKwh, type ChartContractOption } from '@/hooks/useTariff
 import { toast } from '@/hooks/use-toast';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { downsampleMinMax } from '@/utils/chart-downsample';
-import {
-  ResponsiveContainer,
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  ReferenceLine,
-} from 'recharts';
-import ChartBands, { type BandArea, type BandLabel, type BandLine, type Bands } from '@/components/ChartBands';
+import type { BandArea, BandLabel, BandLine, Bands } from '@/components/ChartBands';
+import TimeSeriesPlot, { type PlotAxis, type PlotLevel, type PlotRow, type PlotSeries } from '@/components/TimeSeriesPlot';
 import { aggregateMeterByPriceRow, getAveragingBucketKey } from '@/utils/data-utils';
 import { getPriceTimes } from '@/utils/price-times';
 import { formatMarketDate, getMarketDateParts, getMarketDayKey, type MarketDateParts } from '@/utils/market-time';
@@ -81,26 +71,6 @@ interface EnergyChartProps {
   timeZone: string;
 }
 
-type TooltipPosition = { x: number; y: number };
-
-const TOOLTIP_CURSOR = { stroke: 'hsl(var(--border))', strokeOpacity: 0.35 };
-
-/** Tooltip that keeps its own position, so moving the mouse does not redraw the whole chart. */
-const FollowingTooltip = ({ moveRef, content }: {
-  moveRef: React.RefObject<((position: TooltipPosition) => void) | null>;
-  content: React.ReactElement;
-}) => {
-  const [position, setPosition] = useState<TooltipPosition | undefined>(undefined);
-  useEffect(() => {
-    moveRef.current = setPosition;
-    return () => {
-      moveRef.current = null;
-    };
-  }, [moveRef]);
-
-  return <Tooltip content={content} position={position} isAnimationActive={false} cursor={TOOLTIP_CURSOR} />;
-};
-
 type ZoomRange = {
   start: number;
   end: number;
@@ -109,23 +79,25 @@ type ZoomRange = {
 const MIN_VISIBLE_POINTS = 2;
 const Y_DOMAIN_MARGIN_RATIO = 0.08;
 const COMPARISON_COLORS = ['#e11d48', '#2563eb', '#0f766e', '#d97706', '#7c3aed', '#475569'];
-// Upper bound of points handed to recharts; larger visible ranges are min/max-downsampled. The
-// cost of a redraw grows with it, so it follows the chart width (about two points per pixel keep
-// every visible peak) and drops while zooming or panning.
+// Upper bound of drawn points; larger visible ranges are min/max-downsampled. Two points per pixel
+// of chart width keep every visible peak.
 const MAX_DRAW_POINTS = 3000;
 const MIN_DRAW_POINTS = 800;
-const MOVING_DRAW_POINTS = 600;
-const MOVING_SETTLE_MS = 200;
 // Above this, neighbouring points are a few pixels apart and a curve looks like straight lines.
 const MAX_CURVE_POINTS = 500;
 const PRICE_LIST_DISPLAY_LIMIT = 2000;
 const DEFAULT_ANNUAL_CONSUMPTION = 3500;
 const MAX_X_TICKS = 12;
 const MAX_X_TICKS_NARROW = 6;
-// Hoisted so recharts does not see new objects (and re-register/re-animate lines) on every render.
-const DEFAULT_DOT = {};
-const ACTIVE_DOT = { r: 5 };
-const COMPARISON_ACTIVE_DOT = { r: 4 };
+// Series with at most this many values mark each of them.
+const MAX_DOTS = 100;
+
+const formatPlainNumber = (value: number) => String(Number(value.toFixed(3)));
+/** 'auto' stands for an axis without any values. */
+const toNumericDomain = ([from, to]: readonly [number | 'auto', number | 'auto']): [number, number] => {
+  const start = from === 'auto' ? 0 : from;
+  return [start, to === 'auto' ? start + 1 : to];
+};
 // Stable defaults so memoized chart data is not invalidated by a new [] on every render.
 const EMPTY_PRICES: EnergyPrice[] = [];
 const EMPTY_SERIES: ComparisonSeries[] = [];
@@ -370,13 +342,11 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
   const [showQuarterSeparators, setShowQuarterSeparators] = useState(false);
   const [isPriceListOpen, setIsPriceListOpen] = useState(false);
   const [copiedFormat, setCopiedFormat] = useState<'excel' | 'markdown' | null>(null);
-  const moveTooltipRef = useRef<((position: TooltipPosition) => void) | null>(null);
   const [isDraggingCutoff, setIsDraggingCutoff] = useState(false);
-  const cutoffDragRef = useRef<{ startY: number; startValue: number; plotHeight: number; span: number } | null>(null);
+  const cutoffDragRef = useRef<{ startY: number; startValue: number; valuePerPixel: number } | null>(null);
   const onCutoffValueChangeRef = useRef(onCutoffValueChange);
   const [zoomRange, setZoomRange] = useState<ZoomRange | null>(null);
   const [isPanning, setIsPanning] = useState(false);
-  const [isMoving, setIsMoving] = useState(false);
   const zoomRangeRef = useRef<ZoomRange | null>(null);
   const isZoomedRef = useRef(false);
   const pendingWheelRef = useRef<{ clientX: number; deltaY: number } | null>(null);
@@ -540,7 +510,6 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
 
   const setNormalizedZoomRange = useCallback((range: ZoomRange | null) => {
     setZoomRange(normalizeZoomRange(range));
-    setIsMoving(true);
   }, [normalizeZoomRange]);
 
   useEffect(() => {
@@ -562,24 +531,15 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
     return chartData.slice(visibleRange.start, visibleRange.end + 1);
   }, [chartData, visibleRange.end, visibleRange.start]);
 
-  // Few points while the view moves, all of them once it has been still for a moment.
-  useEffect(() => {
-    if (!isMoving) return;
-    const timer = window.setTimeout(() => setIsMoving(false), MOVING_SETTLE_MS);
-    return () => window.clearTimeout(timer);
-  }, [isMoving, zoomRange]);
-  const drawPoints = isMoving
-    ? MOVING_DRAW_POINTS
-    : Math.min(MAX_DRAW_POINTS, Math.max(MIN_DRAW_POINTS, chartWidth * 2));
+  const drawPoints = Math.min(MAX_DRAW_POINTS, Math.max(MIN_DRAW_POINTS, chartWidth * 2));
 
-  // Rows handed to recharts: min/max-downsampled so peaks survive at any zoom level.
+  // Drawn rows: min/max-downsampled so peaks survive at any zoom level.
   const visibleChartData = useMemo(() => {
     const getValues = isComparisonChart
       ? (item: ExtendedChartDataPoint) => plotSeries.map((series) => item[series.id] as number | undefined)
       : (item: ExtendedChartDataPoint) => [item.price];
     return downsampleMinMax(visibleFullData, drawPoints, getValues);
   }, [drawPoints, isComparisonChart, plotSeries, visibleFullData]);
-  const curveType = visibleChartData.length > MAX_CURVE_POINTS ? 'linear' : 'monotone';
 
   const isZoomed = zoomRange !== null;
   const visiblePointCount = visibleRange.end - visibleRange.start + 1;
@@ -942,8 +902,6 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
   }, [activeRangePreset, canShowDaySeparators]);
 
   const isNarrowViewport = useIsMobile();
-  // Ticks are capped here so recharts can render them as-is (interval={0}) instead of measuring
-  // every label in the DOM to drop overlapping ones, which dominated re-render time.
   const xAxisTicks = useMemo(
     () => capTicks(getXAxisTicks(visibleChartData, averaging), isNarrowViewport ? MAX_X_TICKS_NARROW : MAX_X_TICKS),
     [averaging, isNarrowViewport, visibleChartData]
@@ -1141,112 +1099,36 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
     [buildPaddedDomain, visibleFullData]
   );
 
-  const clampTooltipPosition = (state: {
-    chartX?: number;
-    chartY?: number;
-    chartWidth?: number;
-    chartHeight?: number;
-  }) => {
-    const wrapperWidth = chartWrapperRef.current?.clientWidth ?? state.chartWidth ?? 0;
-    const wrapperHeight = chartWrapperRef.current?.clientHeight ?? state.chartHeight ?? 0;
-    const nextX = Math.max(16, Math.min((state.chartX ?? 0) + 16, Math.max(16, wrapperWidth - 180)));
-    const nextY = Math.max(16, Math.min((state.chartY ?? 0) - 12, Math.max(16, wrapperHeight - 96)));
-    return { x: nextX, y: nextY };
-  };
-
-  const handleChartMouseMove = (state: Record<string, unknown>) => {
-    const chartX = typeof state.chartX === 'number' ? state.chartX : null;
-    const chartY = typeof state.chartY === 'number' ? state.chartY : null;
-
-    if (chartX !== null && chartY !== null) {
-      moveTooltipRef.current?.(clampTooltipPosition(state as { chartX?: number; chartY?: number; chartWidth?: number; chartHeight?: number }));
+  const formatTooltipDate = (timestamp: string) => {
+    const format = (pattern: string) => formatMarketDate(timestamp, pattern, timeZone);
+    switch (averaging) {
+      case 'monthly':
+        return format('MMMM yyyy');
+      case 'daily':
+        return format('dd.MM.yyyy');
+      case 'weekly':
+        return `KW ${getMarketDateParts(timestamp, timeZone).isoWeek} ${format('yyyy')}`;
+      case 'daily-cycle':
+        return format('HH:00 \'Uhr\'');
+      case 'hourly':
+        return format('dd.MM.yyyy HH:00 \'Uhr\'');
+      default:
+        return format('dd.MM.yyyy HH:mm');
     }
-
   };
 
-  // Custom tooltip formatter
-  interface TooltipProps {
-    active?: boolean;
-    payload?: Array<{
-      value: number;
-      name: string;
-      color: string;
-      dataKey: string;
-    }>;
-    label?: string;
-  }
-
-  const CustomTooltip = ({ active, payload, label }: TooltipProps) => {
-    if (active && payload && payload.length && label) {
-      const format = (pattern: string) => formatMarketDate(label, pattern, timeZone);
-
-      // Format date based on averaging
-      let formattedDate;
-      switch (averaging) {
-        case 'monthly':
-          formattedDate = format('MMMM yyyy');
-          break;
-        case 'daily':
-          formattedDate = format('dd.MM.yyyy');
-          break;
-        case 'weekly':
-          formattedDate = `KW ${getMarketDateParts(label, timeZone).isoWeek} ${format('yyyy')}`;
-          break;
-        case 'daily-cycle':
-          formattedDate = format('HH:00 \'Uhr\'');
-          break;
-        case 'hourly':
-          formattedDate = format('dd.MM.yyyy HH:00 \'Uhr\'');
-          break;
-        default:
-          formattedDate = format('dd.MM.yyyy HH:mm');
-      }
-
-      return (
-        <div className="bg-card p-3 border border-border rounded-md shadow-md">
-          <p className="font-medium text-sm mb-2">{formattedDate}</p>
-          {payload.map((entry, index: number) => {
-            if (entry.value === null || entry.value === undefined) return null;
-
-            const value = entry.value;
-            let unit = '';
-            let name = entry.name;
-
-            if (isComparisonChart) {
-              unit = priceUnitLabel;
-              name = entry.name;
-            } else if (entry.dataKey === 'price') {
-              unit = priceUnitLabel;
-              name = showSpotPriceWithTax ? 'Strompreis (inkl. USt.)' : 'Strompreis';
-            } else if (entry.dataKey === 'consumption') {
-              unit = 'kWh';
-              name = 'Verbrauch';
-            } else if (entry.dataKey === 'cost') {
-              unit = '€';
-              name = 'Kosten';
-            } else if (entry.dataKey === 'contractEnergyPrice') {
-              unit = priceUnitLabel;
-              name = `${contractLabel}: Nettostromkosten`;
-            } else if (entry.dataKey === 'contractNetworkCosts') {
-              unit = priceUnitLabel;
-              name = `${contractLabel}: inkl. Netzkosten`;
-            } else if (entry.dataKey === 'contractTotalPriceTaxed') {
-              unit = priceUnitLabel;
-              name = `${contractLabel}: inkl. Abgaben & USt.`;
-            }
-
-            return (
-              <p key={`tooltip-${index}`} className="text-sm" style={{ color: entry.color }}>
-                <span className="font-medium">{name}: </span>
-                {value.toFixed(2)} {unit}
-              </p>
-            );
-          })}
-        </div>
-      );
-    }
-    return null;
-  };
+  const axisUnits: Record<string, string> = { price: priceUnitLabel, consumption: 'kWh', cost: '€' };
+  const renderTooltip = (row: PlotRow, shown: PlotSeries[]) => (
+    <div className="bg-card p-3 border border-border rounded-md shadow-md">
+      <p className="font-medium text-sm mb-2">{formatTooltipDate(row.timestamp)}</p>
+      {shown.map((series) => (
+        <p key={series.key} className="text-sm" style={{ color: series.color }}>
+          <span className="font-medium">{series.label}: </span>
+          {(row[series.key] as number).toFixed(2)} {axisUnits[series.axis]}
+        </p>
+      ))}
+    </div>
+  );
 
   // Handler for checkbox changes
   const handleCheckedChange = (setter: React.Dispatch<React.SetStateAction<boolean>>) => {
@@ -1382,7 +1264,7 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
     const move = (event: MouseEvent) => {
       const drag = cutoffDragRef.current;
       if (!drag) return;
-      const nextValue = drag.startValue - ((event.clientY - drag.startY) / drag.plotHeight) * drag.span;
+      const nextValue = drag.startValue - (event.clientY - drag.startY) * drag.valuePerPixel;
       onCutoffValueChangeRef.current?.(Number(nextValue.toFixed(2)));
     };
     const stop = () => {
@@ -1400,11 +1282,84 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
     };
   }, [isDraggingCutoff]);
 
+  const startCutoffDrag = (event: React.MouseEvent, valuePerPixel: number) => {
+    if (!onCutoffValueChange || cutoffValue === null) return;
+    event.stopPropagation();
+    cutoffDragRef.current = { startY: event.clientY, startValue: cutoffValue, valuePerPixel };
+    setIsDraggingCutoff(true);
+  };
+
+  const hasMeterData = !isComparisonChart && showSmartMeterData && Boolean(smartMeterData?.length);
+  const lineSeries = useMemo<PlotSeries[]>(() => {
+    if (isComparisonChart) {
+      return plotSeries.map((series, index) => ({
+        key: series.id,
+        label: series.label,
+        color: series.color || COMPARISON_COLORS[index % COMPARISON_COLORS.length],
+        width: 2,
+        axis: 'price',
+        dots: series.energyPrices.length <= MAX_DOTS,
+        connectGaps: true,
+      }));
+    }
+
+    const lines: PlotSeries[] = [{
+      key: 'price',
+      label: showSpotPriceWithTax ? 'Strompreis (inkl. USt.)' : 'Strompreis',
+      color: 'var(--price-line)',
+      width: 2,
+      axis: 'price',
+      dots: energyPrices.length <= MAX_DOTS,
+    }];
+    if (hasMeterData) {
+      const dots = smartMeterData!.length <= MAX_DOTS;
+      lines.push({ key: 'consumption', label: 'Verbrauch', color: '#7A8370', width: 2, axis: 'consumption', dots, hidden: !showConsumption });
+      if (showTotalCost) {
+        lines.push({ key: 'cost', label: 'Kosten', color: '#B8733A', width: 2, axis: 'cost', dots, hidden: !showCost });
+      }
+    }
+    if (contractLabel) {
+      const contractLine = { width: 3, dash: '5 5', axis: 'price' };
+      lines.push(
+        { ...contractLine, key: 'contractEnergyPrice', label: `${contractLabel}: Nettostromkosten`, color: 'var(--contract-energy-line)', hidden: !showBasePrice },
+        { ...contractLine, key: 'contractNetworkCosts', label: `${contractLabel}: inkl. Netzkosten`, color: '#B8733A', hidden: !showNetworkCosts },
+        { ...contractLine, key: 'contractTotalPriceTaxed', label: `${contractLabel}: inkl. Abgaben & USt.`, color: 'var(--contract-taxed-line)', hidden: !showWithTaxes },
+      );
+    }
+    return lines;
+  }, [
+    contractLabel, energyPrices.length, hasMeterData, isComparisonChart, plotSeries, showBasePrice, showConsumption, showCost,
+    showNetworkCosts, showSpotPriceWithTax, showTotalCost, showWithTaxes, smartMeterData,
+  ]);
+
+  const [priceFrom, priceTo] = priceAxisDomain;
+  const axes = useMemo<PlotAxis[]>(() => {
+    const result: PlotAxis[] = [
+      { id: 'price', label: priceUnitLabel, domain: toNumericDomain([priceFrom, priceTo]), format: (value) => value.toFixed(2) },
+    ];
+    if (hasMeterData) {
+      result.push({ id: 'consumption', label: 'kWh', domain: toNumericDomain(consumptionAxisDomain), format: formatPlainNumber });
+      if (showTotalCost && showCost) {
+        result.push({ id: 'cost', label: '€', domain: toNumericDomain(costAxisDomain), format: formatPlainNumber });
+      }
+    }
+    return result;
+  }, [consumptionAxisDomain, costAxisDomain, hasMeterData, priceFrom, priceTo, priceUnitLabel, showCost, showTotalCost]);
+
+  const levels: PlotLevel[] = [];
+  if (showZeroLine) levels.push({ key: 'zero', value: 0, stroke: 'hsl(var(--muted-foreground))', opacity: 0.45, dash: '4 4' });
+  if (showAverageLine && averagePrice !== null && Number.isFinite(averagePrice)) {
+    levels.push({ key: 'average', value: averagePrice, stroke: 'hsl(var(--muted-foreground))', opacity: 0.35, dash: '4 4' });
+  }
+  if (cutoffEnabled && cutoffValue !== null) {
+    levels.push({ key: 'cutoff', value: cutoffValue, stroke: 'hsl(var(--foreground))', opacity: 0.55, dash: '6 4' });
+  }
+
   return (
     <div className="min-w-0 space-y-2 md:space-y-4">
       <div
         ref={chartWrapperRef}
-        className={`relative h-[400px] min-h-[400px] min-w-0 w-full md:h-[500px] ${isDraggingCutoff ? 'cursor-grabbing' : isZoomed ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : ''}`}
+        className={`relative min-h-[400px] min-w-0 w-full md:min-h-[500px] ${isDraggingCutoff ? 'cursor-grabbing' : isZoomed ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : ''}`}
         style={{ touchAction: isZoomed ? 'none' : 'pan-y' }}
       >
         {cutoffEnabled && cutoffValue !== null && cutoffStats.length > 0 && (
@@ -1428,253 +1383,24 @@ const EnergyChart: React.FC<EnergyChartProps> = ({
             </div>
           </div>
         )}
-        <ResponsiveContainer width="100%" height="100%">
-          <LineChart
-            data={visibleChartData}
-            margin={{
-              top: 20,
-              right: isNarrowViewport ? 3 : 10,
-              left: isNarrowViewport ? 3 : 10,
-              bottom: 20
-            }}
-            className="bg-card md:border border-none"
-            onMouseMove={handleChartMouseMove}
-            onMouseUp={() => setIsDraggingCutoff(false)}
-          >
-            <defs>
-              <style type="text/css">
-                {`
-                  .recharts-cartesian-grid-horizontal line,
-                  .recharts-cartesian-grid-vertical line {
-                    stroke: var(--border);
-                    opacity: 0.3;
-                  }
-                  .recharts-legend-wrapper {
-                    bottom: 5px !important;
-                  }
-                  .recharts-xaxis .recharts-label {
-                    transform: translateY(5px);
-                  }
-                `}
-              </style>
-            </defs>
-            <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.3} />
-            <Legend
-              verticalAlign="bottom"
-              height={36}
-              wrapperStyle={{ paddingTop: '0px', paddingBottom: '10px' }}
-            />
-
-            {/* Zeitraum-Highlights sind rein visuell und fangen keine Mausereignisse ab. */}
-            <ChartBands {...bands} />
-
-            <XAxis
-              dataKey="timestamp"
-              ticks={xAxisTicks}
-              tickFormatter={formatXAxis}
-              label={{ value: averaging === 'daily-cycle' ? 'Stunde des Tages' : getXAxisLabel(), position: 'bottom', offset: 0 }}
-              interval={0}
-              height={30}
-              tick={{ fontSize: 12 }}
-            />
-
-            <YAxis
-              yAxisId="price"
-              domain={priceAxisDomain}
-              allowDataOverflow
-              width={54}
-              tickFormatter={(value) => Number(value).toFixed(2)}
-              label={{
-                value: priceUnitLabel,
-                angle: -90,
-                position: 'left',
-                offset: -5,
-              }}
-            />
-            {showSmartMeterData && smartMeterData && smartMeterData.length > 0 && (
-              <YAxis
-                yAxisId="consumption"
-                orientation="right"
-                domain={consumptionAxisDomain}
-                label={{ value: 'kWh', angle: 90, position: 'right' }}
-              />
-            )}
-            {showSmartMeterData && showTotalCost && smartMeterData && smartMeterData.length > 0 && showCost && (
-              <YAxis
-                yAxisId="cost"
-                orientation="right"
-                domain={costAxisDomain}
-                label={{ value: '€', angle: 90, position: 'right', offset: 40 }}
-              />
-            )}
-            <FollowingTooltip moveRef={moveTooltipRef} content={<CustomTooltip />} />
-            {showZeroLine && (
-              <ReferenceLine
-                y={0}
-                yAxisId="price"
-                stroke="hsl(var(--muted-foreground))"
-                strokeWidth={1}
-                strokeDasharray="4 4"
-                strokeOpacity={0.45}
-                ifOverflow="hidden"
-              />
-            )}
-            {showAverageLine && averagePrice !== null && Number.isFinite(averagePrice) && (
-              <ReferenceLine
-                y={averagePrice}
-                yAxisId="price"
-                stroke="hsl(var(--muted-foreground))"
-                strokeWidth={1}
-                strokeDasharray="4 4"
-                strokeOpacity={0.35}
-              />
-            )}
-            {cutoffEnabled && cutoffValue !== null && (
-              <ReferenceLine
-                y={cutoffValue}
-                yAxisId="price"
-                stroke="hsl(var(--foreground))"
-                strokeWidth={1}
-                strokeDasharray="6 4"
-                strokeOpacity={0.55}
-                ifOverflow="hidden"
-                style={{ pointerEvents: 'none' }}
-              />
-            )}
-
-            {isComparisonChart ? (
-              plotSeries.map((series, index) => (
-                <Line
-                  key={`${series.id}-line`}
-                  type={curveType}
-                  dataKey={series.id}
-                  name={series.label}
-                  yAxisId="price"
-                  stroke={series.color || COMPARISON_COLORS[index % COMPARISON_COLORS.length]}
-                  strokeWidth={2}
-                  dot={series.energyPrices.length > 100 ? false : DEFAULT_DOT}
-                  activeDot={COMPARISON_ACTIVE_DOT}
-                  isAnimationActive={false}
-                  connectNulls
-                />
-              ))
-            ) : (
-              <Line
-                key="price-line"
-                type={curveType}
-                dataKey="price"
-                name={showSpotPriceWithTax ? "Strompreis (inkl. USt.)" : "Strompreis"}
-                yAxisId="price"
-                stroke="var(--price-line)"
-                strokeWidth={2}
-                dot={energyPrices.length > 100 ? false : DEFAULT_DOT}
-                activeDot={ACTIVE_DOT}
-                isAnimationActive={false}
-              />
-            )}
-            {!isComparisonChart && showSmartMeterData && smartMeterData && smartMeterData.length > 0 && (
-              <Line
-                key="consumption-line"
-                type={curveType}
-                dataKey="consumption"
-                name="Verbrauch"
-                yAxisId="consumption"
-                stroke="#7A8370"
-                strokeWidth={2}
-                dot={smartMeterData.length > 100 ? false : DEFAULT_DOT}
-                isAnimationActive={false}
-                hide={!showConsumption}
-              />
-            )}
-            {!isComparisonChart && showSmartMeterData && showTotalCost && smartMeterData && smartMeterData.length > 0 && (
-              <Line
-                key="cost-line"
-                type={curveType}
-                dataKey="cost"
-                name="Kosten"
-                yAxisId="cost"
-                stroke="#B8733A"
-                strokeWidth={2}
-                dot={smartMeterData.length > 100 ? false : DEFAULT_DOT}
-                isAnimationActive={false}
-                hide={!showCost}
-              />
-            )}
-            {!isComparisonChart && selectedContract && (
-              <Line
-                key="contractEnergyPrice-line"
-                type={curveType}
-                dataKey="contractEnergyPrice"
-                name={`${contractLabel} - Nettostromkosten`}
-                yAxisId="price"
-                stroke="var(--contract-energy-line)"
-                strokeWidth={3}
-                strokeDasharray="5 5"
-                dot={false}
-                isAnimationActive={false}
-                hide={!showBasePrice}
-              />
-            )}
-            {!isComparisonChart && selectedContract && (
-              <Line
-                key="contractNetworkCosts-line"
-                type={curveType}
-                dataKey="contractNetworkCosts"
-                name={`${contractLabel} - inkl. Netzkosten`}
-                yAxisId="price"
-                stroke="#B8733A"
-                strokeWidth={3}
-                strokeDasharray="5 5"
-                dot={false}
-                isAnimationActive={false}
-                hide={!showNetworkCosts}
-              />
-            )}
-            {!isComparisonChart && selectedContract && (
-              <Line
-                key="contractTotalPriceTaxed-line"
-                type={curveType}
-                dataKey="contractTotalPriceTaxed"
-                name={`${contractLabel} - inkl. Abgaben & USt.`}
-                yAxisId="price"
-                stroke="var(--contract-taxed-line)"
-                strokeWidth={3}
-                strokeDasharray="5 5"
-                dot={false}
-                isAnimationActive={false}
-                hide={!showWithTaxes}
-              />
-            )}
-            {cutoffEnabled && cutoffValue !== null && !isZoomed && (
-              <ReferenceLine
-                y={cutoffValue}
-                yAxisId="price"
-                stroke="transparent"
-                strokeWidth={18}
-                ifOverflow="hidden"
-                zIndex={500}
-                style={{ cursor: isDraggingCutoff ? 'grabbing' : 'grab' }}
-                onMouseDown={(event) => {
-                  event.stopPropagation();
-                  const wrapper = chartWrapperRef.current;
-                  const [domainMin, domainMax] = priceAxisDomain;
-                  if (!wrapper || !onCutoffValueChange || typeof domainMin !== 'number' || typeof domainMax !== 'number') {
-                    return;
-                  }
-
-                  cutoffDragRef.current = {
-                    startY: event.clientY,
-                    startValue: cutoffValue,
-                    // ponytail: fixed chart chrome is 106px; derive bounds only if the layout becomes variable.
-                    plotHeight: Math.max(1, wrapper.clientHeight - 106),
-                    span: domainMax - domainMin,
-                  };
-                  setIsDraggingCutoff(true);
-                }}
-              />
-            )}
-          </LineChart>
-        </ResponsiveContainer>
+        <TimeSeriesPlot
+          rows={visibleChartData}
+          series={lineSeries}
+          axes={axes}
+          xTicks={xAxisTicks}
+          formatX={formatXAxis}
+          xLabel={getXAxisLabel()}
+          levels={levels}
+          bands={bands}
+          curved={visibleChartData.length <= MAX_CURVE_POINTS}
+          narrow={isNarrowViewport}
+          renderTooltip={renderTooltip}
+          draggableLevel={cutoffEnabled && cutoffValue !== null && !isZoomed ? {
+            value: cutoffValue,
+            dragging: isDraggingCutoff,
+            onDragStart: startCutoffDrag,
+          } : null}
+        />
       </div>
 
       {chartData.length > 0 && (

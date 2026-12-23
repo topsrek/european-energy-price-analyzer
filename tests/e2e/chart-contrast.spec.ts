@@ -12,9 +12,9 @@ for (const theme of ['light', 'dark']) test(`price and contract lines are distin
   await page.addInitScript(t => { localStorage.setItem('eepa.hasSeenTour', 'true'); localStorage.setItem('eepa-theme', t); }, theme);
   await page.goto('/at');
   await page.getByRole('button', { name: 'In Preisvergleich anzeigen' }).first().click();
-  const chart = page.locator('.recharts-wrapper').first();
-  await expect(chart.locator('.recharts-line-curve').first()).toBeVisible();
-  const colors = await chart.locator('.recharts-line-curve').evaluateAll(lines => lines.map(line => ({ stroke: getComputedStyle(line).stroke, background: getComputedStyle(line.closest('.bg-card')!).backgroundColor })));
+  const chart = page.locator('[data-chart]').first();
+  await expect(chart.locator('[data-series]').first()).toBeVisible();
+  const colors = await chart.locator('[data-series]').evaluateAll(lines => lines.map(line => ({ stroke: getComputedStyle(line).stroke, background: getComputedStyle(line.closest('.bg-card')!).backgroundColor })));
   console.log(theme, colors);
   for (const color of colors) expect.soft(contrast(color.stroke, color.background)).toBeGreaterThanOrEqual(3);
 });

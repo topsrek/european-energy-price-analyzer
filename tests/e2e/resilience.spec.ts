@@ -4,7 +4,7 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('eepa.hasSeenTour', 'true'));
 });
 
-const chart = '.recharts-line-curve';
+const chart = '[data-series]';
 
 test.describe('offline', () => {
   test.use({ serviceWorkers: 'allow' });
