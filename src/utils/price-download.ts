@@ -7,6 +7,8 @@ export const SAVED_PRICES_CACHE = 'eepa-prices-v1';
 const RETRY_DELAYS_MS = [1000, 3000];
 /** Until the server starts answering. */
 const RESPONSE_TIMEOUT_MS = 10_000;
+/** Shorter for the recent prices, because the full file is requested next. */
+const RECENT_RESPONSE_TIMEOUT_MS = 5_000;
 /** For the whole download; generous because slow connections are not failures. */
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 
@@ -46,12 +48,12 @@ const takeEarlyResponse = (url: string): Promise<Response> | undefined => {
   return early;
 };
 
-const download = async (url: string): Promise<ArrayBuffer> => {
+const download = async (url: string, responseTimeoutMs = RESPONSE_TIMEOUT_MS): Promise<ArrayBuffer> => {
   const controller = new AbortController();
   const abort = () => controller.abort();
   const response = await withTimeout(
     takeEarlyResponse(url) ?? fetch(url, { signal: controller.signal }),
-    RESPONSE_TIMEOUT_MS,
+    responseTimeoutMs,
     abort
   );
   if (!response.ok) throw new PriceHttpError(response.status);
@@ -77,6 +79,18 @@ const readSavedPrices = async (url: string): Promise<ArrayBuffer | null> => {
   try {
     const cache = await caches.open(SAVED_PRICES_CACHE);
     return await (await cache.match(url))?.arrayBuffer() ?? null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Downloads and decodes a small price file with only the latest prices. Null if that fails: there
+ * is one attempt, because the full file with its retries is the way out.
+ */
+export const downloadRecentPrices = async (url: string, intervalMinutes: number): Promise<EnergyPrice[] | null> => {
+  try {
+    return decodeOptimizedBinaryEnergyPrices(await download(url, RECENT_RESPONSE_TIMEOUT_MS), { intervalMinutes });
   } catch {
     return null;
   }

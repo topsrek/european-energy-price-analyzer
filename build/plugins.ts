@@ -3,7 +3,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import type { Plugin, Rolldown } from 'vite';
-import { EARLY_LOAD_REGION_CODES, earlyLoadScript } from './early-load.ts';
+import { EARLY_LOAD_RECENT_REGION_CODES, EARLY_LOAD_REGION_CODES, earlyLoadScript } from './early-load.ts';
 
 type Bundle = Rolldown.OutputBundle;
 
@@ -39,6 +39,7 @@ export const earlyLoad = (): Plugin => {
         const script = earlyLoadScript({
           dataBaseUrl,
           regionCodes: EARLY_LOAD_REGION_CODES,
+          recentRegionCodes: EARLY_LOAD_RECENT_REGION_CODES,
           chunks: bundle
             ? {
                 region: pageChunks(bundle, '/src/pages/Index.tsx'),

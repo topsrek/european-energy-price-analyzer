@@ -20,7 +20,7 @@ import server
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import build_interval_dataset
 from build_interval_dataset import find_gaps
-from smart_batch_downloader import trim_to_utc_midnight_start
+from smart_batch_downloader import OptimizedEnergyPriceEncoder, trim_to_utc_midnight_start
 import daily_update
 from price_downloader import MAX_RETRY_AFTER_SECONDS, retry_delay_from_response
 
@@ -451,6 +451,28 @@ class StaticAndBinaryRoutesTest(HttpServerTestCase):
             status, headers, body = self.request("GET", path)
             self.assertEqual((status, body), (200, b"live"), path)
             self.assertEqual(headers["x-content-type-options"], "nosniff")
+
+    def test_recent_prices_are_the_end_of_the_full_file(self):
+        start = datetime(2024, 2, 27, tzinfo=timezone.utc)
+        # Short and long records and missing prices, ending in the middle of a day.
+        records = [(start + timedelta(hours=hour), None if hour % 97 == 0 else (hour * 7919 % 40000 - 5000) / 100)
+                   for hour in range(1000 * 24 + 5)]
+        full = OptimizedEnergyPriceEncoder().encode_price_data(records)
+        recent_start = records[-1][0].date() - timedelta(days=server.RECENT_DAYS - 1)
+        expected = OptimizedEnergyPriceEncoder().encode_price_data([r for r in records if r[0].date() >= recent_start])
+        source = self.data_dir / "public" / "at_electricity_prices.bin"
+        source.write_bytes(full)
+        status, headers, body = self.request("GET", "/api/at_electricity_prices_recent.bin")
+        self.assertEqual((status, body.rstrip(b"\0")), (200, expected.rstrip(b"\0")))
+        self.assertLessEqual(len(body) - len(expected), 1)  # Zero padding.
+        self.assertEqual(self.request("GET", "/api/at_electricity_prices_recent.bin", headers={"If-None-Match": headers["etag"]})[0], 304)
+
+        # A short history is served whole; a damaged or missing file is a 404.
+        source.write_bytes(expected)
+        self.assertEqual(self.request("GET", "/api/at_electricity_prices_recent.bin")[2], expected)
+        source.write_bytes(full[:1000])
+        self.assertEqual(self.request("GET", "/api/at_electricity_prices_recent.bin")[0], 404)
+        self.assertEqual(self.request("GET", "/api/fr_electricity_prices_recent.bin")[0], 404)
 
     def test_trailing_slash_does_not_reach_the_stale_dist_copy(self):
         for path in ("/at_electricity_prices.bin/", "/api/at_electricity_prices.bin/", "/fr_electricity_prices.bin"):

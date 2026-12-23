@@ -79,6 +79,13 @@ describe('range for the available days', () => {
     expect(rangeForAvailableDays({ startDate: day(2), endDate: day(6) }, before, after)).toEqual({ startDate: day(2), endDate: day(7) });
   });
 
+  it('extends a preset when older days arrive, and nothing else', () => {
+    const recent = { first: new Date(2025, 3, 1), last: day(6) };
+    expect(rangeForAvailableDays(getQuickRangeDates('5y', day(6), recent.first), recent, before)).toEqual(getQuickRangeDates('5y', day(6)));
+    expect(rangeForAvailableDays(getQuickRangeDates('1y', day(6)), recent, before)).toEqual(getQuickRangeDates('1y', day(6)));
+    expect(rangeForAvailableDays({ startDate: day(2), endDate: day(6) }, recent, before)).toEqual({ startDate: day(2), endDate: day(6) });
+  });
+
   it('leaves a range alone that the user ended elsewhere, or when nothing new was published', () => {
     const past = { startDate: day(1), endDate: day(4) };
     expect(rangeForAvailableDays(past, before, after)).toBe(past);

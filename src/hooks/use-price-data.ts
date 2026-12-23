@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useState } from 'react';
 import type { RegionConfig } from '@/config/regions';
 import type { DataResolution, EnergyPrice } from '@/types/energy-data';
 import { getLatestTimestamp } from '@/utils/data-utils';
-import { downloadPrices, loadSavedPrices } from '@/utils/price-download';
+import { downloadPrices, downloadRecentPrices, loadSavedPrices } from '@/utils/price-download';
 import { isMissingPriceFile, MissingPriceFileError, priceLoadErrorMessage } from '@/utils/price-load-error';
 import {
   initialPriceDataState,
@@ -10,10 +10,13 @@ import {
   PriceSeries,
   priceDataReducer,
 } from '@/utils/price-data-state';
+import { needsFullHistory } from '@/utils/recent-prices';
 
 interface CachedPrices {
   data: EnergyPrice[];
   latestTimestamp: string;
+  /** False while only the latest prices are loaded. */
+  complete: boolean;
 }
 
 // Shared by all pages, so switching between a country and the comparison reuses downloads.
@@ -43,19 +46,28 @@ const isCachedDataFresh = async (region: RegionConfig, resolution: DataResolutio
 };
 
 const priceFile = (region: RegionConfig, resolution: DataResolution) => {
-  const path = resolution === 'interval' ? region.dataFiles.interval : region.dataFiles.hourly;
-  return path ? { url: `${getDataBaseUrl()}${path}`, intervalMinutes: resolution === 'interval' ? 15 : 60 } : null;
+  const { hourly, hourlyRecent, interval } = region.dataFiles;
+  const path = resolution === 'interval' ? interval : hourly;
+  if (!path) return null;
+  return {
+    url: `${getDataBaseUrl()}${path}`,
+    recentUrl: resolution === 'hourly' && hourlyRecent ? `${getDataBaseUrl()}${hourlyRecent}` : null,
+    intervalMinutes: resolution === 'interval' ? 15 : 60,
+  };
 };
 
-const loadRegionPrices = async (region: RegionConfig, resolution: DataResolution) => {
-  const cached = priceCache.get(cacheKey(region, resolution));
-  if (cached) return cached.data;
+/** With `recentIsEnough` a region with a long history may return only its latest prices. */
+const loadRegionPrices = async (region: RegionConfig, resolution: DataResolution, recentIsEnough: boolean) => {
+  const key = cacheKey(region, resolution);
+  const cached = priceCache.get(key);
+  if (cached && (cached.complete || recentIsEnough)) return cached.data;
 
   const file = priceFile(region, resolution);
   if (!file) throw new MissingPriceFileError();
 
-  const data = await downloadPrices(file.url, file.intervalMinutes);
-  priceCache.set(cacheKey(region, resolution), { data, latestTimestamp: getLatestTimestamp(data) });
+  const recent = recentIsEnough && file.recentUrl ? await downloadRecentPrices(file.recentUrl, file.intervalMinutes) : null;
+  const data = recent ?? await downloadPrices(file.url, file.intervalMinutes);
+  priceCache.set(key, { data, latestTimestamp: getLatestTimestamp(data), complete: !recent });
   return data;
 };
 
@@ -64,12 +76,16 @@ const loadRegionPrices = async (region: RegionConfig, resolution: DataResolution
  * A failed region keeps its `fallback` prices (older data), or those saved in this browser by an
  * earlier visit. Its error is reported either way, and nothing older enters `priceCache`.
  */
-const loadAllRegionPrices = async (regions: RegionConfig[], resolution: DataResolution, fallback: PriceSeries = {}) => {
+const loadAllRegionPrices = async (
+  regions: RegionConfig[],
+  resolution: DataResolution,
+  { recentIsEnough = false, fallback = {} }: { recentIsEnough?: boolean; fallback?: PriceSeries } = {}
+) => {
   const series: PriceSeries = {};
   const errors: PriceErrors = {};
   await Promise.all(regions.map(async (region) => {
     try {
-      series[region.code] = await loadRegionPrices(region, resolution);
+      series[region.code] = await loadRegionPrices(region, resolution, recentIsEnough);
     } catch (error) {
       console.warn(`Failed to load ${region.code} ${resolution} price data:`, error);
       errors[region.code] = priceLoadErrorMessage(error, region, resolution === 'interval');
@@ -128,9 +144,16 @@ export const usePriceData = (regions: RegionConfig[], resolution: DataResolution
 
     const run = async () => {
       if (fromCache.length < regions.length) dispatch({ type: 'load', regionCodes });
-      const result = await loadAllRegionPrices(regions, resolution);
+      let result = await loadAllRegionPrices(regions, resolution, { recentIsEnough: !needsFullHistory(window.location.search) });
       if (!active) return;
       dispatch({ type: 'settled', resolution, ...result });
+
+      // The latest prices are on screen; now the rest of the history.
+      if (regions.some((region) => priceCache.get(cacheKey(region, resolution))?.complete === false)) {
+        result = await loadAllRegionPrices(regions, resolution, { fallback: result.series });
+        if (!active) return;
+        dispatch({ type: 'settled', resolution, ...result });
+      }
 
       // Only one refresh pass, for stale cache entries, without re-checking freshness (no loop).
       const freshness = await Promise.all(fromCache.map(async (region) => {
@@ -142,7 +165,7 @@ export const usePriceData = (regions: RegionConfig[], resolution: DataResolution
 
       stale.forEach((region) => priceCache.delete(cacheKey(region, resolution)));
       dispatch({ type: 'load', regionCodes });
-      const refreshed = await loadAllRegionPrices(regions, resolution, result.series);
+      const refreshed = await loadAllRegionPrices(regions, resolution, { fallback: result.series });
       if (active) dispatch({ type: 'settled', resolution, ...refreshed });
     };
 

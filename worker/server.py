@@ -27,6 +27,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 from datetime import date, datetime, timedelta, timezone
 from email.utils import formatdate, parsedate_to_datetime
+from functools import lru_cache
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -59,6 +60,10 @@ DEFAULT_COMMAND_TIMEOUT_SECONDS = 25 * 60
 DEFAULT_COMMAND_RETRIES = 1
 COMMAND_RETRY_DELAYS_SECONDS = (60, 180)
 PUBLIC_BINARY_PATH_RE = re.compile(r"^/[a-z0-9-]+_electricity_prices(?:_15min)?\.bin$")
+# The latest hourly prices of a country, cut from its full file on request (recent_prices).
+RECENT_BINARY_PATH_RE = re.compile(r"^(/[a-z0-9-]+_electricity_prices)_recent\.bin$")
+# One year, the default range, plus a margin; the frontend relies on it (src/utils/recent-prices.ts).
+RECENT_DAYS = 400
 COUNTRY_CODE_RE = re.compile(r"^[A-Z]{2}(?:-[A-Z]{2})?$")
 REQUEST_TIMEOUT_SECONDS = 15
 # Whole request line + headers + body must arrive within this, however slowly the
@@ -332,9 +337,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self) -> None:
         path = self.normalized_path()
-        public_binary = resolve_public_binary_path(path)
-        if public_binary:
-            self.send_file(public_binary, "application/octet-stream", head_only=True)
+        if self.send_prices(path, head_only=True):
             return
 
         if path == "/health":
@@ -369,9 +372,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(resolve_geoip(self.headers))
             return
 
-        public_binary = resolve_public_binary_path(path)
-        if public_binary:
-            self.send_file(public_binary, "application/octet-stream")
+        if self.send_prices(path):
             return
 
         if self.path.startswith("/api/"):
@@ -486,14 +487,22 @@ class Handler(BaseHTTPRequestHandler):
             message = str(exc) if str(exc) in SAFE_ERROR_MESSAGES else "invalid request"
             self.send_json({"error": "bad_request", "message": message}, status=HTTPStatus.BAD_REQUEST)
 
-    def send_file(self, path: Path, content_type: str, head_only: bool = False) -> None:
-        if not path.exists() or not path.is_file():
-            self.send_json({"error": "not_found"}, status=HTTPStatus.NOT_FOUND)
-            return
-
-        with path.open("rb") as source:
+    def send_prices(self, path: str, head_only: bool = False) -> bool:
+        """Answers a request for a price file; False if there is none at this path."""
+        recent = RECENT_BINARY_PATH_RE.fullmatch(path)
+        public_binary = resolve_public_binary_path(f"{recent[1]}.bin" if recent else path)
+        if public_binary is None:
+            return False
+        with public_binary.open("rb") as source:
             body = source.read()
             modified = os.fstat(source.fileno()).st_mtime
+        if recent:
+            try:
+                body = recent_prices(body)
+            except (ValueError, IndexError) as error:
+                # The client then asks for the full file and reports what is wrong with it.
+                logger.warning("No recent prices from %s: %s", public_binary.name, error)
+                return False
         etag = '"' + hashlib.sha256(body).hexdigest() + '"'
         not_modified = False
         if self.headers.get("If-None-Match") is not None:
@@ -506,7 +515,7 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError, OverflowError):
                 pass
         self.send_response(HTTPStatus.NOT_MODIFIED if not_modified else HTTPStatus.OK)
-        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("ETag", etag)
         self.send_header("Last-Modified", formatdate(modified, usegmt=True))
@@ -516,6 +525,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if not head_only and not not_modified:
             self.wfile.write(body)
+        return True
 
 
     def send_static(self, head_only: bool = False) -> None:
@@ -756,6 +766,35 @@ def first_nonempty(*values: Any) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
+
+
+@lru_cache(maxsize=8)
+def recent_prices(data: bytes) -> bytes:
+    """The last RECENT_DAYS days of an hourly price file as a price file of its own.
+
+    Format: docs/optimized-binary-format.md. Records are copied bit by bit, not re-encoded.
+    """
+
+    def unpack_day(packed: int) -> date:
+        return date(2000 + (packed >> 9), (packed >> 5) & 0xF, packed & 0x1F)
+
+    start = unpack_day(int.from_bytes(data[0:2], "big"))
+    recent_start = unpack_day(int.from_bytes(data[2:4], "big")) - timedelta(days=RECENT_DAYS - 1)
+    if start >= recent_start:
+        return data
+
+    offset = 32
+    for _ in range((recent_start - start).days * 24):
+        # The first bit of a record tells its length.
+        offset += 21 if data[offset >> 3] >> (7 - (offset & 7)) & 1 else 15
+
+    bits = len(data) * 8 - offset
+    if bits <= 0:
+        raise ValueError("file ends before its header says")
+    records = int.from_bytes(data, "big") & ((1 << bits) - 1)
+    padding = -bits % 8
+    header = (recent_start.year - 2000) << 9 | recent_start.month << 5 | recent_start.day
+    return header.to_bytes(2, "big") + data[2:4] + (records << padding).to_bytes((bits + padding) // 8, "big")
 
 
 def resolve_public_binary_path(path: str) -> Path | None:

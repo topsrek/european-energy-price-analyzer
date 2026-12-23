@@ -82,7 +82,8 @@ export interface AvailableDays {
 /**
  * Range to show once prices arrive or change: without dates the last year up to the latest day,
  * with only a start date up to the latest day. A range that ended on the latest day moves on when
- * a newer day is published (an open tab gets tomorrow's prices); a preset keeps its length.
+ * a newer day is published (an open tab gets tomorrow's prices); a preset keeps its length, also
+ * when older days arrive that it had to do without so far.
  */
 export const rangeForAvailableDays = (
   range: DateRange,
@@ -93,7 +94,8 @@ export const rangeForAvailableDays = (
   if (!endDate) {
     return startDate ? { startDate, endDate: next.last } : getQuickRangeDates('1y', next.last, next.first);
   }
-  if (!previous || next.last <= previous.last || !isSameDay(endDate, previous.last)) return range;
+  const hasMoreDays = previous && next.last >= previous.last && (next.last > previous.last || next.first < previous.first);
+  if (!hasMoreDays || !isSameDay(endDate, previous.last)) return range;
 
   const preset = getActiveQuickRangePreset(startDate, endDate, previous.last, previous.first);
   return preset ? getQuickRangeDates(preset, next.last, next.first) : { startDate, endDate: next.last };

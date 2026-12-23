@@ -4,6 +4,8 @@ export type RegionCode = 'at' | 'de-lu' | 'fr';
 
 export interface RegionDataFiles {
   hourly: string;
+  /** Only the latest hourly prices; for regions whose full history is large. */
+  hourlyRecent?: string;
   interval?: string;
 }
 
@@ -50,6 +52,7 @@ export const regions: RegionConfig[] = [
     vatRate: 0.2,
     dataFiles: {
       hourly: '/api/at_electricity_prices.bin',
+      hourlyRecent: '/api/at_electricity_prices_recent.bin',
       interval: '/api/at_electricity_prices_15min.bin',
     },
   },

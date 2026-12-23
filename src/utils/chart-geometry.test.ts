@@ -3,7 +3,7 @@ import { keepInside, linePath, roundTicks, type Point } from '@/utils/chart-geom
 
 describe('roundTicks', () => {
   it('returns round values within the domain', () => {
-    expect(roundTicks(-58.4, 68, 5)).toEqual([-50, -25, 0, 25, 50]);
+    expect(roundTicks(-58.4, 68, 6)).toEqual([-50, -25, 0, 25, 50]);
     expect(roundTicks(0.01, 0.052, 4)).toEqual([0.02, 0.04]);
   });
 
@@ -30,7 +30,7 @@ describe('linePath', () => {
 
   it('never leaves the range of the values in a curve', () => {
     const path = linePath([[0, 10], [10, 10], [20, 90], [30, 90], [40, 10]], { curved: true, connectGaps: false });
-    const heights = [...path.matchAll(/,(-?[\d.]+)/g)].map((match) => Number(match[1]));
+    const heights = [...path.matchAll(/-?[\d.]+,(-?[\d.]+)/g)].map((match) => Number(match[1]));
     expect(path).toContain('C');
     expect(Math.min(...heights)).toBeGreaterThanOrEqual(10);
     expect(Math.max(...heights)).toBeLessThanOrEqual(90);

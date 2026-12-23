@@ -5,13 +5,14 @@ import path from "path";
 import fs from "fs";
 import type { IncomingMessage, ServerResponse } from "http";
 import { earlyLoad, precompress, serviceWorker } from "./build/plugins.ts";
+import { recentPrices } from "./build/recent-prices.ts";
 
 const packageJson = JSON.parse(
   fs.readFileSync(path.resolve(import.meta.dirname, "package.json"), "utf-8")
 ) as { version: string };
 
 // Mirrors PUBLIC_BINARY_PATH_RE in worker/server.py so every region works in dev and preview.
-const DEV_API_BINARY_RE = /^\/api\/([a-z0-9-]+_electricity_prices(?:_15min)?\.bin)$/;
+const DEV_API_BINARY_RE = /^\/api\/([a-z0-9-]+_electricity_prices)(_15min|_recent)?\.bin$/;
 
 const serveApiBinary = (req: IncomingMessage, res: ServerResponse, next: () => void) => {
   if (!req.url) {
@@ -20,31 +21,28 @@ const serveApiBinary = (req: IncomingMessage, res: ServerResponse, next: () => v
   }
 
   const requestPath = req.url.split("?")[0];
-  const fileName = DEV_API_BINARY_RE.exec(requestPath)?.[1];
+  const [, name, variant = ""] = DEV_API_BINARY_RE.exec(requestPath) ?? [];
 
-  if (!fileName) {
+  if (!name) {
     next();
     return;
   }
 
-  const filePath = path.resolve(import.meta.dirname, "public", fileName);
+  const isRecent = variant === "_recent";
+  const filePath = path.resolve(import.meta.dirname, "public", `${name}${isRecent ? "" : variant}.bin`);
   if (!fs.existsSync(filePath)) {
     res.statusCode = 404;
     res.end("Not found");
     return;
   }
 
-  const stat = fs.statSync(filePath);
+  const file = fs.readFileSync(filePath);
+  const body = isRecent ? recentPrices(file) : file;
   res.statusCode = 200;
   res.setHeader("Content-Type", "application/octet-stream");
-  res.setHeader("Content-Length", stat.size);
+  res.setHeader("Content-Length", body.length);
 
-  if (req.method === "HEAD") {
-    res.end();
-    return;
-  }
-
-  fs.createReadStream(filePath).pipe(res);
+  res.end(req.method === "HEAD" ? undefined : body);
 };
 
 // https://vitejs.dev/config/

@@ -36,6 +36,7 @@ live data directory (never from the copies Vite places in `dist/`), plus:
 
 - `/api/health` - liveness and data staleness (always HTTP 200 while serving; per-country
   details and update state only for loopback clients)
+- `/api/{cc}_electricity_prices_recent.bin` - the last 400 days of the hourly artifact, cut from it on request
 - `/api/data-freshness` (POST) - whether a client's cached data is current
 - `/api/health?strict=1` - HTTP 503 unless every configured country covers the current market day; public `data_through` reports the last complete day shared by all countries and resolutions
 - `/api/geoip` - country from edge headers (unavailable when no country header is supplied)
