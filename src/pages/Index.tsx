@@ -50,6 +50,7 @@ import { safeStorageSetItem } from '@/lib/safe-storage';
 import { useDateRange } from '@/hooks/use-date-range';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import ChartError from '@/components/ChartError';
+import PriceSource from '@/components/PriceSource';
 import { usePriceData } from '@/hooks/use-price-data';
 import { isPriceDataBusy, priceDataErrors, shownPriceResolution, shownPriceSeries } from '@/utils/price-data-state';
 
@@ -608,6 +609,7 @@ const Index = ({ region }: IndexProps) => {
                       <p className="text-muted-foreground">Keine Daten für den ausgewählten Zeitraum verfügbar</p>
                     </div>
                   )}
+                  <PriceSource />
                   {/* A failed background refresh keeps the older prices on screen. */}
                   {priceData.status === 'ready' && dataError && (
                     <div className="flex flex-wrap items-center gap-2 px-2 pt-2 text-sm text-muted-foreground">

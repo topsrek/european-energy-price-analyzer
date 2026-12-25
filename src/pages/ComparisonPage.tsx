@@ -52,6 +52,7 @@ import { MARKET_TIMEZONE } from '@/utils/market-time';
 import { useDateRange } from '@/hooks/use-date-range';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import ChartError from '@/components/ChartError';
+import PriceSource from '@/components/PriceSource';
 import { isPriceDataBusy, priceDataErrors, shownPriceResolution, shownPriceSeries } from '@/utils/price-data-state';
 
 const SELECTED_OPTION_BUTTON_CLASS =
@@ -608,6 +609,7 @@ const ComparisonPage = () => {
                     </p>
                   </div>
                 )}
+                <PriceSource />
               </div>
 
               {Object.keys(seriesErrors).length > 0 && (
