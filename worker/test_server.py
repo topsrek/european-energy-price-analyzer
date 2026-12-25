@@ -180,7 +180,8 @@ class IntervalWindowClippingTest(unittest.TestCase):
             "price": [10.0 + i for i in range(8)],
         }
 
-        with mock.patch.object(build_interval_dataset, "fetch_chunk_payload", return_value=payload):
+        with mock.patch.object(build_interval_dataset, "download_smard_prices", return_value=None), \
+                mock.patch.object(build_interval_dataset, "fetch_chunk_payload", return_value=payload):
             records = build_interval_dataset.fetch_interval_records(
                 "AT", date(2026, 5, 7), date(2026, 5, 7)
             )

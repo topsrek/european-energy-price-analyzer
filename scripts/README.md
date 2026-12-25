@@ -71,7 +71,11 @@ count is treated as damage and requires `--rebuild`.
 
 ## API
 
-- `https://api.energy-charts.info/price?bzn=AT&start=YYYY-MM-DD&end=YYYY-MM-DD`
+- Main source: SMARD.de (`smard_downloader.py`), static weekly JSON files with
+  quarter-hours, used for ranges from 2025-10-01 on. No token, no retries: any failure
+  goes straight to the backup.
+- Backup, and the source for older ranges:
+  `https://api.energy-charts.info/price?bzn=AT&start=YYYY-MM-DD&end=YYYY-MM-DD`
 - JSON with `unix_seconds` and `price` (EUR/MWh); days are market-local (CET/CEST).
 - Only HTTP 429, 5xx and connection errors are retried (5/15/30/60 s, honouring `Retry-After`).
 - License: CC BY 4.0, Bundesnetzagentur | SMARD.de.

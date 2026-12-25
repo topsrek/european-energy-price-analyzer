@@ -3,7 +3,7 @@
 EEPA energy price API client.
 
 Downloads price data for a bidding zone and date range from the
-energy-charts.info API. The artifacts themselves are written by
+energy-charts.info API, the backup for smard_downloader.py. The artifacts themselves are written by
 smart_batch_downloader.py (hourly) and build_interval_dataset.py (15-minute).
 """
 

@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from metadata_manager import artifact_dir, atomic_write_bytes, atomic_write_text, metadata_dir
 from price_downloader import is_retryable_error, retry_delay_from_response
+from smard_downloader import BASE_URL as SMARD_URL, download_smard_prices
 from smart_batch_downloader import (
     MISSING_PRICE_CENTS,
     CorruptArtifactError,
@@ -205,7 +206,12 @@ def fetch_interval_records(country_code: str, start_date: date, end_date: date) 
 
     for chunk_start, chunk_end in chunk_ranges(start_date, end_date):
         logger.info("Downloading interval range %s to %s", chunk_start, chunk_end)
-        payload = fetch_chunk_payload(session, country_code, chunk_start, chunk_end)
+        smard = download_smard_prices(country_code, chunk_start, chunk_end)
+        if smard is not None:
+            payload = {"unix_seconds": smard[0], "price": smard[1]}
+        else:
+            logger.info("Using the backup source energy-charts.info")
+            payload = fetch_chunk_payload(session, country_code, chunk_start, chunk_end)
 
         timestamps = payload.get("unix_seconds", [])
         prices = payload.get("price", [])
@@ -293,7 +299,8 @@ def write_metadata(country_code: str, binary_file: Path, records: list[tuple[dat
             "resolution": "15min",
         },
         "data_source": {
-            "api_url": BASE_URL,
+            "api_url": SMARD_URL,
+            "backup_api_url": BASE_URL,
             "update_frequency": "daily",
         },
     }

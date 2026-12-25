@@ -29,6 +29,7 @@ import json
 sys.path.insert(0, str(Path(__file__).parent))
 
 from price_downloader import EnergyPriceDownloader
+from smard_downloader import download_smard_prices
 from metadata_manager import CountryMetadata, artifact_dir, atomic_write_bytes, metadata_dir as default_metadata_dir
 
 # Configure logging
@@ -517,7 +518,10 @@ class SmartBatchDownloader:
 
         for index, (chunk_start, chunk_end) in enumerate(chunks, 1):
             logger.info(f"Downloading range {index}/{len(chunks)}: {chunk_start} to {chunk_end}")
-            result = self.downloader.download_date_range_data(chunk_start, chunk_end)
+            result = download_smard_prices(self.country_code, chunk_start, chunk_end)
+            if result is None:
+                logger.info("Using the backup source energy-charts.info")
+                result = self.downloader.download_date_range_data(chunk_start, chunk_end)
             if result is None:
                 logger.error(f"✗ Failed to download range {chunk_start} to {chunk_end}")
                 return None

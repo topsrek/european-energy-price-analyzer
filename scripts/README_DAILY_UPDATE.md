@@ -109,7 +109,7 @@ ones, and refuse to write when the result would be shorter than what is stored, 
 a gap, or the existing artifact cannot be decoded. `--rebuild` deliberately replaces an
 artifact with just the fetched window.
 
-The API (`api.energy-charts.info`) is shared public infrastructure and rate-limits with
+The backup API (`api.energy-charts.info`) is shared public infrastructure and rate-limits with
 HTTP 429; the scripts honour `Retry-After`. Keep manual windows reasonably small.
 
 ## Data integrity

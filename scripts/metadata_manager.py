@@ -129,7 +129,8 @@ class CountryMetadata:
                 "version": "1.0"
             },
             "data_source": {
-                "api_url": "https://api.energy-charts.info/price",
+                "api_url": "https://www.smard.de/app/chart_data",
+                "backup_api_url": "https://api.energy-charts.info/price",
                 "license": "CC BY 4.0 (creativecommons.org/licenses/by/4.0) from Bundesnetzagentur | SMARD.de",
                 "update_frequency": "daily"
             }

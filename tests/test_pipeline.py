@@ -24,6 +24,14 @@ import price_downloader  # noqa: E402
 import smart_batch_downloader as sbd  # noqa: E402
 
 
+def setUpModule():
+    # These tests drive the energy-charts.info path; test_smard_source.py covers SMARD.
+    for module in (sbd, build_interval_dataset):
+        patcher = mock.patch.object(module, "download_smard_prices", return_value=None)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
+
+
 def utc(*args):
     return datetime(*args, tzinfo=timezone.utc)
 

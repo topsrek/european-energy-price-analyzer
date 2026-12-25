@@ -67,5 +67,6 @@ in `src/config/regions.ts` and an entry in `COUNTRIES`.
   infrastructure (only 429/5xx/connection errors are retried, honouring `Retry-After`).
 - Data persists across redeploys only with a volume at `/app/storage`; see
   `scripts/README_DAILY_UPDATE.md`.
-- Source and license: Energy Charts API (energy-charts.info), CC BY 4.0 from
+- Source and license: SMARD.de (`scripts/smard_downloader.py`), with the Energy Charts API
+  (energy-charts.info) as backup and for days before 2025-10-01, CC BY 4.0 from
   Bundesnetzagentur | SMARD.de.
